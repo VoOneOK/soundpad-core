@@ -24,6 +24,7 @@ use crate::{
     },
     sound_load::{SoundLoader, SoundLoadingConfig},
     storage::{Clip, SoundsConfig},
+    ui::{UIContext, UIDevice},
 };
 
 mod devices;
@@ -133,9 +134,9 @@ fn run_soundpad(
 
     let active_sound: Arc<RwLock<Option<ActiveSound>>> = Arc::new(RwLock::new(None));
 
-    let (input_device, input_config) = devices::get_input_device(&host);
-    let (output_device, output_config) =
-        devices::get_output_device(&host, input_config.sample_rate);
+    let (input_device, input_config) = devices::input_device(&host);
+    let (output_device, output_config) = devices::output_device(&host, input_config.sample_rate);
+    let (cable_device, cable_config) = devices::cable_device(&host, input_config.sample_rate);
 
     let (mut input_producer, input_consumer) = ring_buffers::create_ring_buffer::<f32>(
         (input_config.sample_rate as f64 * input_config.channels as f64 / context.buffers.input_sec)
@@ -143,12 +144,12 @@ fn run_soundpad(
     );
 
     let (output_producer, mut output_consumer) = ring_buffers::create_ring_buffer::<f32>(
-        (output_config.sample_rate as f64 * output_config.channels as f64
+        (cable_config.sample_rate as f64 * cable_config.channels as f64
             / context.buffers.output_sec) as usize,
     );
 
-    let clips_buffer_len = (output_config.sample_rate as f64
-        * output_config.channels as f64
+    let clips_buffer_len = (cable_config.sample_rate as f64
+        * cable_config.channels as f64
         * context.buffers.clips_sec) as usize;
 
     let (clips_producer, mut clips_consumer) =
@@ -170,9 +171,9 @@ fn run_soundpad(
         )
         .expect("Failed to build input stream");
 
-    let output_stream = output_device
+    let output_stream = cable_device
         .build_output_stream(
-            output_config,
+            cable_config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 for sample in data {
                     let mic_sample = output_consumer.try_pop().unwrap_or(0.0);
@@ -192,10 +193,10 @@ fn run_soundpad(
     let keep_resampling = Arc::new(AtomicBool::new(true));
 
     let mic_flag = keep_resampling.clone();
-    let mic_resampling_ratio = output_config.sample_rate as f64 / input_config.sample_rate as f64;
+    let mic_resampling_ratio = cable_config.sample_rate as f64 / input_config.sample_rate as f64;
     let mic_resample_config = ResampleConfig {
         input_channels: input_config.channels as usize,
-        output_channels: output_config.channels as usize,
+        output_channels: cable_config.channels as usize,
         chunk_size: context.mic_resampler.chunk_size,
         ratio: mic_resampling_ratio,
         unknown_buffer_fullness: 0.0,
@@ -225,7 +226,7 @@ fn run_soundpad(
         input_channels: 2,
         output_channels: CLIPS_CHANNELS,
         chunk_size: context.clips_resampler.chunk_size,
-        ratio: output_config.sample_rate as f64 / CLIPS_SAMPLES,
+        ratio: cable_config.sample_rate as f64 / CLIPS_SAMPLES,
         unknown_buffer_fullness: context.clips_resampler.unknown_buffer_fullness,
         start_delay: Duration::from_millis(context.clips_resampler.start_delay_ms),
         empty_buffer_retry_delay: Duration::from_millis(context.clips_resampler.clip_poll_ms),
@@ -273,19 +274,26 @@ fn run_soundpad(
 
     let input_name = input_device.description().unwrap().name().to_string();
     let output_name = output_device.description().unwrap().name().to_string();
+    let cable_name = cable_device.description().unwrap().name().to_string();
 
-    let ui_context = ui::UIContext {
-        input: ui::UIDevice {
+    let ui_context = UIContext {
+        input: UIDevice {
             name: input_name,
             rate: input_config.sample_rate,
             channels: input_config.channels,
         },
-        output: ui::UIDevice {
+        output: UIDevice {
             name: output_name,
             rate: output_config.sample_rate,
             channels: output_config.channels,
         },
-        ratio: mic_resampling_ratio,
+        cable: UIDevice {
+            name: cable_name,
+            rate: cable_config.sample_rate,
+            channels: cable_config.channels,
+        },
+        io_ratio: output_config.sample_rate as f64 / input_config.sample_rate as f64,
+        ic_ratio: mic_resampling_ratio,
     };
 
     let mut last_output = String::new();

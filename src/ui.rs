@@ -11,7 +11,9 @@ pub struct UIDevice {
 pub struct UIContext {
     pub input: UIDevice,
     pub output: UIDevice,
-    pub ratio: f64,
+    pub cable: UIDevice,
+    pub io_ratio: f64,
+    pub ic_ratio: f64,
 }
 
 pub fn run_ui(context: &UIContext, last_output: &str) -> Result<String, String> {
@@ -27,11 +29,17 @@ pub fn run_ui(context: &UIContext, last_output: &str) -> Result<String, String> 
         context.output.name, context.output.channels, context.output.rate,
     );
     println!(
-        "  upload x path_to_file - upload sound to slot x |   Ratio: {:.6}",
-        context.ratio
+        "  upload x path_to_file - upload sound to slot x |   Cable: {} ({} * {})",
+        context.cable.name, context.cable.channels, context.cable.rate,
     );
-    println!("  play x - play sound x                          |   ");
-    println!("  stop - stop currently playing sound            |   ");
+    println!(
+        "  play x - play sound x                          |   I -> O Ratio: {:.6}",
+        context.io_ratio
+    );
+    println!(
+        "  stop - stop currently playing sound            |   I -> C Ratio: {:.6}",
+        context.ic_ratio
+    );
     println!("  list - list sounds                             |   ");
 
     println!("{}", last_output);
