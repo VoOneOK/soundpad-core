@@ -129,9 +129,6 @@ fn run_soundpad(
     context: &mut SoundpadContext,
     clips: &Arc<RwLock<HashMap<Uuid, Clip>>>,
 ) -> bool {
-    const CLIPS_SAMPLES: f64 = 48000.0;
-    const CLIPS_CHANNELS: usize = 2;
-
     let active_sound: Arc<RwLock<Option<ActiveSound>>> = Arc::new(RwLock::new(None));
 
     let (input_device, input_config) = devices::input_device(&host);
@@ -180,10 +177,8 @@ fn run_soundpad(
     let mic_resampling_ratio = cable_config.sample_rate as f64 / input_config.sample_rate as f64;
     let mic_resample_config = ResampleConfig {
         input_channels: input_config.channels as usize,
-        output_channels: cable_config.channels as usize,
         chunk_size: context.mic_resampler.chunk_size,
         ratio: mic_resampling_ratio,
-        unknown_buffer_fullness: 0.0,
         start_delay: Duration::from_millis(context.mic_resampler.start_delay_ms),
         empty_buffer_retry_delay: Duration::from_millis(context.mic_resampler.input_poll_ms),
     };
@@ -208,10 +203,8 @@ fn run_soundpad(
     let active_sound_clone = Arc::clone(&active_sound);
     let clips_resample_config = ResampleConfig {
         input_channels: 2,
-        output_channels: CLIPS_CHANNELS,
         chunk_size: context.clips_resampler.chunk_size,
-        ratio: cable_config.sample_rate as f64 / CLIPS_SAMPLES,
-        unknown_buffer_fullness: context.clips_resampler.unknown_buffer_fullness,
+        ratio: cable_config.sample_rate as f64 / context.storage_settings.sounds_rate as f64,
         start_delay: Duration::from_millis(context.clips_resampler.start_delay_ms),
         empty_buffer_retry_delay: Duration::from_millis(context.clips_resampler.clip_poll_ms),
     };

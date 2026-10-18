@@ -22,10 +22,8 @@ use crate::{
 #[derive(Debug)]
 pub struct ResampleConfig {
     pub input_channels: usize,
-    pub output_channels: usize,
     pub chunk_size: usize,
     pub ratio: f64,
-    pub unknown_buffer_fullness: f64,
     pub start_delay: Duration,
     pub empty_buffer_retry_delay: Duration,
 }
