@@ -159,8 +159,17 @@ fn run_soundpad(
         ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
 
     let input_stream = streams::input_stream(&input_device, input_config, input_producer);
-    let cable_stream =
-        streams::output_stream(&cable_device, cable_config, output_consumer, clips_consumer);
+    let cable_stream = streams::cable_stream(
+        &cable_device,
+        cable_config,
+        streams::Channels {
+            input: input_config.channels as u32,
+            clips: context.storage_settings.sounds_channels,
+            cable: cable_config.channels as u32,
+        },
+        output_consumer,
+        clips_consumer,
+    );
 
     input_stream.play().expect("Input stream failed to start");
     cable_stream.play().expect("Cable stream failed to start");

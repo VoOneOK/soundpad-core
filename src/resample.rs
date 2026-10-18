@@ -260,32 +260,10 @@ pub fn start_resampling_loop(
 
         let samples_written = frames_written * config.input_channels;
 
-        let buffer_fullness = if config.input_channels == config.output_channels {
-            for i in 0..samples_written.saturating_sub(1) {
-                push_sample(outdata[i]);
-            }
-            push_sample(outdata[samples_written - 1]).1
-        } else if config.input_channels == 1 && config.output_channels == 2 {
-            let mut ratio = config.unknown_buffer_fullness;
-
-            for i in 0..samples_written.saturating_sub(1) {
-                if push_sample(outdata[i]).0 {
-                    ratio = push_sample(outdata[i]).1;
-                }
-            }
-
-            ratio
-        } else if config.input_channels == 2 && config.output_channels == 1 {
-            let mut ratio = config.unknown_buffer_fullness;
-
-            for sample_pair in outdata[..samples_written].chunks_exact(2) {
-                ratio = push_sample((sample_pair[0] + sample_pair[1]) / 2.0).1;
-            }
-
-            ratio
-        } else {
-            config.unknown_buffer_fullness
-        };
+        for i in 0..samples_written.saturating_sub(1) {
+            push_sample(outdata[i]);
+        }
+        let buffer_fullness = push_sample(outdata[samples_written - 1]).1;
 
         if buffer_fullness > 0.5 {
             thread::sleep(Duration::from_micros(
