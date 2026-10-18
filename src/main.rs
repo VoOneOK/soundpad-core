@@ -3,7 +3,6 @@ use cpal::{
     Host,
     traits::{DeviceTrait, StreamTrait},
 };
-use ringbuf::traits::{Consumer, Producer};
 use std::{
     collections::HashMap,
     fmt::Write,
@@ -34,6 +33,7 @@ mod settings;
 mod sound_load;
 mod sounds;
 mod storage;
+mod streams;
 mod ui;
 
 #[derive(Debug)]
@@ -138,12 +138,12 @@ fn run_soundpad(
     let (output_device, output_config) = devices::output_device(&host, input_config.sample_rate);
     let (cable_device, cable_config) = devices::cable_device(&host, input_config.sample_rate);
 
-    let (mut input_producer, input_consumer) = ring_buffers::create_ring_buffer::<f32>(
+    let (input_producer, input_consumer) = ring_buffers::create_ring_buffer::<f32>(
         (input_config.sample_rate as f64 * input_config.channels as f64 / context.buffers.input_sec)
             as usize,
     );
 
-    let (output_producer, mut output_consumer) = ring_buffers::create_ring_buffer::<f32>(
+    let (output_producer, output_consumer) = ring_buffers::create_ring_buffer::<f32>(
         (cable_config.sample_rate as f64 * cable_config.channels as f64
             / context.buffers.output_sec) as usize,
     );
@@ -152,43 +152,18 @@ fn run_soundpad(
         * cable_config.channels as f64
         * context.buffers.clips_sec) as usize;
 
-    let (clips_producer, mut clips_consumer) =
+    let (clips_producer, clips_consumer) =
         ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
 
     let (loaded_clips_producer, loaded_clips_consumer) =
         ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
 
-    let input_stream = input_device
-        .build_input_stream(
-            input_config,
-            move |data: &[f32], &_: &cpal::InputCallbackInfo| {
-                for sample in data {
-                    let _ = input_producer.try_push(*sample);
-                }
-            },
-            move |err| print!("Input stream error {}", err),
-            None,
-        )
-        .expect("Failed to build input stream");
-
-    let output_stream = cable_device
-        .build_output_stream(
-            cable_config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                for sample in data {
-                    let mic_sample = output_consumer.try_pop().unwrap_or(0.0);
-                    let clip_sample = clips_consumer.try_pop().unwrap_or(0.0);
-
-                    *sample = (mic_sample + clip_sample).clamp(-1.0, 1.0);
-                }
-            },
-            move |err| print!("Output stream error {}", err),
-            None,
-        )
-        .expect("Failed to build output stream");
+    let input_stream = streams::input_stream(&input_device, input_config, input_producer);
+    let cable_stream =
+        streams::output_stream(&cable_device, cable_config, output_consumer, clips_consumer);
 
     input_stream.play().expect("Input stream failed to start");
-    output_stream.play().expect("Output stream failed to start");
+    cable_stream.play().expect("Cable stream failed to start");
 
     let keep_resampling = Arc::new(AtomicBool::new(true));
 
