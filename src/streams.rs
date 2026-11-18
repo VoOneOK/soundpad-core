@@ -23,7 +23,7 @@ pub fn input_stream(
 }
 
 #[derive(Debug)]
-pub struct Channels {
+pub struct CableChannels {
     pub input: u32,
     pub clips: u32,
     pub cable: u32,
@@ -32,7 +32,7 @@ pub struct Channels {
 pub fn cable_stream(
     device: &Device,
     config: StreamConfig,
-    channels: Channels,
+    channels: CableChannels,
     mic_consumer: RBConsumer<f32>,
     clips_consumer: RBConsumer<f32>,
 ) -> Stream {
@@ -47,7 +47,7 @@ pub fn cable_stream(
 }
 
 fn cable_data_callback(
-    channels: Channels,
+    channels: CableChannels,
     mut mic_consumer: RBConsumer<f32>,
     mut clips_consumer: RBConsumer<f32>,
 ) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) -> () {
@@ -62,6 +62,48 @@ fn cable_data_callback(
 
             samples[0] = mix_samples(mic_samples[0], clips_samples[0]);
             samples[1] = mix_samples(mic_samples[1], clips_samples[1]);
+        }
+
+        let remainder = data_iter.into_remainder();
+        remainder.fill(0.0);
+    }
+}
+
+#[derive(Debug)]
+pub struct OutputChannels {
+    pub clips: u32,
+    pub output: u32,
+}
+
+pub fn output_stream(
+    device: &Device,
+    config: StreamConfig,
+    channels: OutputChannels,
+    clips_consumer: RBConsumer<f32>,
+) -> Stream {
+    device
+        .build_output_stream(
+            config,
+            output_data_callback(channels, clips_consumer),
+            move |err| print!("Output stream error {}", err),
+            None,
+        )
+        .expect("Failed to build output stream")
+}
+
+fn output_data_callback(
+    channels: OutputChannels,
+    mut clips_consumer: RBConsumer<f32>,
+) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) -> () {
+    move |data, _| {
+        let mut data_iter = data.chunks_exact_mut(2);
+
+        for samples in &mut data_iter {
+            let clips_samples =
+                pop_and_convert_samples(channels.clips, channels.output, &mut clips_consumer);
+
+            samples[0] = clips_samples[0];
+            samples[1] = clips_samples[1];
         }
 
         let remainder = data_iter.into_remainder();

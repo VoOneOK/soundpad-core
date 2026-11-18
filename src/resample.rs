@@ -3,20 +3,17 @@ use core::f32;
 use ringbuf::traits::{Consumer, Observer, Producer};
 use rubato::{Async, FixedAsync, Indexing, PolynomialDegree, Resampler};
 use std::{
-    collections::HashMap,
     sync::{
-        Arc, RwLock,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
 };
-use uuid::Uuid;
 
 use crate::{
-    ActiveSound,
     ring_buffers::{RBConsumer, RBProducer},
-    storage::Clip,
+    utilities::fullness,
 };
 
 #[derive(Debug)]
@@ -31,8 +28,8 @@ pub struct ResampleConfig {
 pub struct MicResampler {
     pub config: ResampleConfig,
     pub flag: Arc<AtomicBool>,
-    pub input_consumer: RBConsumer<f32>,
-    pub output_producer: RBProducer<f32>,
+    pub raw_cons: RBConsumer<f32>,
+    pub resampled_prod: RBProducer<f32>,
 }
 
 impl MicResampler {
@@ -45,7 +42,7 @@ impl MicResampler {
             }
 
             while indata.len() < amount {
-                match self.input_consumer.try_pop() {
+                match self.raw_cons.try_pop() {
                     Some(sample) => indata.push(sample),
                     None => {
                         thread::sleep(empty_buffer_retry_delay);
@@ -57,7 +54,7 @@ impl MicResampler {
         };
 
         let push_sample =
-            |sample: f32| -> (bool, f64) { (self.output_producer.try_push(sample).is_ok(), 0.0) };
+            |sample: f32| -> (bool, f64) { (self.resampled_prod.try_push(sample).is_ok(), 0.0) };
 
         start_resampling_loop(self.config, fill_indata, push_sample);
 
@@ -68,132 +65,30 @@ impl MicResampler {
 pub struct ClipsResampler {
     pub config: ResampleConfig,
     pub flag: Arc<AtomicBool>,
-    pub generation_flag: Arc<AtomicBool>,
-    pub clips: Arc<RwLock<HashMap<Uuid, Clip>>>,
-    pub active_sound: Arc<RwLock<Option<ActiveSound>>>,
-    pub clip_buffer_len: usize,
-    pub loaded_clip_consumer: RBConsumer<f32>,
-    pub output_producer: RBProducer<f32>,
+    pub linked_clip_cons: RBConsumer<f32>,
+    pub output_prod: RBProducer<f32>,
 }
 
 impl ClipsResampler {
     pub fn run(mut self) {
-        let empty_buffer_retry_delay = self.config.empty_buffer_retry_delay;
-
         let fill_indata = |indata: &mut Vec<f32>, amount: usize| -> bool {
-            'outer: while indata.len() < amount {
+            let mut filled = 0;
+            while filled < amount {
                 if !self.flag.load(Ordering::Relaxed) {
                     return true;
                 }
 
-                if !self.generation_flag.load(Ordering::Relaxed) {
-                    indata.clear();
-                    self.loaded_clip_consumer.clear();
-                    self.generation_flag.store(true, Ordering::Relaxed);
-                }
-
-                let (uuid, start_position) = {
-                    let active_sound_readable = self.active_sound.read().unwrap();
-
-                    let active_sound_readable = match active_sound_readable.as_ref() {
-                        Some(val) => val,
-                        _ => {
-                            drop(active_sound_readable);
-                            thread::sleep(empty_buffer_retry_delay);
-                            continue;
-                        }
-                    };
-
-                    (active_sound_readable.uuid, active_sound_readable.position)
-                };
-
-                let clips_readable = self.clips.read().unwrap();
-
-                let clip = match clips_readable.get(&uuid) {
-                    Some(val) => val,
-                    _ => {
-                        drop(clips_readable);
-                        let mut active_sound_writable = self.active_sound.write().unwrap();
-                        *active_sound_writable = None;
-                        thread::sleep(empty_buffer_retry_delay);
-                        continue;
-                    }
-                };
-
-                let (pushed_samples, total_samples) = match clip {
-                    Clip::Preloaded(samples) => {
-                        let samples_to_push = amount.min(samples.len() - start_position);
-                        indata.extend_from_slice(
-                            &samples[start_position..(start_position + samples_to_push)],
-                        );
-
-                        (samples_to_push, samples.len())
-                    }
-                    Clip::Partial {
-                        head,
-                        path: _,
-                        full_amount,
-                    } => {
-                        let full_amount = *full_amount;
-                        let preloaded_amount = head.len();
-
-                        let mut pushed_samples = if preloaded_amount > start_position {
-                            let samples_to_push = amount.min(preloaded_amount - start_position);
-                            indata.extend_from_slice(
-                                &head[start_position..(start_position + samples_to_push)],
-                            );
-
-                            samples_to_push
-                        } else {
-                            0
-                        };
-
-                        drop(clips_readable);
-
-                        if indata.len() < amount && indata.len() + start_position < full_amount {
-                            while indata.len() < amount {
-                                match self.loaded_clip_consumer.try_pop() {
-                                    Some(sample) => {
-                                        pushed_samples += 1;
-                                        indata.push(sample);
-                                    }
-                                    _ => {
-                                        if !self.flag.load(Ordering::Relaxed) {
-                                            return true;
-                                        }
-                                        if !self.generation_flag.load(Ordering::Relaxed) {
-                                            continue 'outer;
-                                        }
-                                        thread::sleep(empty_buffer_retry_delay);
-                                    }
-                                };
-                            }
-                        }
-
-                        (pushed_samples, full_amount)
-                    }
-                    Clip::NotLoaded { error: _, path: _ } => {
-                        let mut active_sound_writable = self.active_sound.write().unwrap();
-                        *active_sound_writable = None;
-                        continue;
-                    }
-                };
-
-                if indata.len() < amount && !indata.is_empty() {
+                if indata.len() < amount {
                     indata.resize(amount, 0.0);
                 }
 
-                if pushed_samples == 0 {
-                    continue;
-                }
+                let needed_amount = amount - filled;
 
-                let mut active_sound_writable = self.active_sound.write().unwrap();
+                let actually_filled = self
+                    .linked_clip_cons
+                    .pop_slice(&mut indata[filled..(filled + needed_amount)]);
 
-                if total_samples == start_position + pushed_samples {
-                    *active_sound_writable = None;
-                } else {
-                    active_sound_writable.as_mut().unwrap().position += pushed_samples;
-                }
+                filled += actually_filled;
             }
 
             false
@@ -201,8 +96,11 @@ impl ClipsResampler {
 
         let push_sample = |sample: f32| -> (bool, f64) {
             (
-                self.output_producer.try_push(sample).is_ok(),
-                self.output_producer.occupied_len() as f64 / self.clip_buffer_len as f64,
+                self.output_prod.try_push(sample).is_ok(),
+                fullness(
+                    self.output_prod.occupied_len(),
+                    self.output_prod.vacant_len(),
+                ),
             )
         };
 

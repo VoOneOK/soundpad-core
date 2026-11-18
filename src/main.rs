@@ -21,6 +21,7 @@ use crate::{
         BuffersSettings, ClipsResamplerSettings, MicResamplerSettings, SoundLoaderSettings,
         StorageSettings,
     },
+    sound_linker::{SoundLinker, SoundLinkerConfig},
     sound_load::{SoundLoader, SoundLoadingConfig},
     storage::{Clip, SoundsConfig},
     ui::{UIContext, UIDevice},
@@ -30,11 +31,13 @@ mod devices;
 mod resample;
 mod ring_buffers;
 mod settings;
+mod sound_linker;
 mod sound_load;
 mod sounds;
 mod storage;
 mod streams;
 mod ui;
+mod utilities;
 
 #[derive(Debug)]
 struct SoundpadContext {
@@ -135,12 +138,14 @@ fn run_soundpad(
     let (output_device, output_config) = devices::output_device(&host, input_config.sample_rate);
     let (cable_device, cable_config) = devices::cable_device(&host, input_config.sample_rate);
 
-    let (input_producer, input_consumer) = ring_buffers::create_ring_buffer::<f32>(
+    // cpal input -> mic resampling
+    let (raw_input_prod, raw_input_cons) = ring_buffers::create_ring_buffer::<f32>(
         (input_config.sample_rate as f64 * input_config.channels as f64 / context.buffers.input_sec)
             as usize,
     );
 
-    let (output_producer, output_consumer) = ring_buffers::create_ring_buffer::<f32>(
+    // mic resampling -> cpal cable
+    let (resampled_input_prod, resampled_input_cons) = ring_buffers::create_ring_buffer::<f32>(
         (cable_config.sample_rate as f64 * cable_config.channels as f64
             / context.buffers.output_sec) as usize,
     );
@@ -149,105 +154,182 @@ fn run_soundpad(
         * cable_config.channels as f64
         * context.buffers.clips_sec) as usize;
 
-    let (clips_producer, clips_consumer) =
+    // sound loader -> sound linker
+    let (loaded_clips_prod, loaded_clips_cons) =
         ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
 
-    let (loaded_clips_producer, loaded_clips_consumer) =
+    // sound linker -> output resampling
+    let (raw_clips_output_prod, raw_clips_output_cons) =
         ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
 
-    let input_stream = streams::input_stream(&input_device, input_config, input_producer);
+    // output resampling -> cpal output
+    let (resampled_clips_output_prod, resampled_clips_output_cons) =
+        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+
+    // sound linker -> cable resampling
+    let (raw_clips_cable_prod, raw_clips_cable_cons) =
+        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+
+    // cable resampling -> cpal cable
+    let (resampled_clips_cable_prod, resampled_clips_cable_cons) =
+        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+
+    let input_stream = streams::input_stream(&input_device, input_config, raw_input_prod);
     let cable_stream = streams::cable_stream(
         &cable_device,
         cable_config,
-        streams::Channels {
+        streams::CableChannels {
             input: input_config.channels as u32,
             clips: context.storage_settings.sounds_channels,
             cable: cable_config.channels as u32,
         },
-        output_consumer,
-        clips_consumer,
+        resampled_input_cons,
+        resampled_clips_cable_cons,
+    );
+    let output_stream = streams::output_stream(
+        &output_device,
+        output_config,
+        streams::OutputChannels {
+            clips: context.storage_settings.sounds_channels,
+            output: cable_config.channels as u32,
+        },
+        resampled_clips_output_cons,
     );
 
     input_stream.play().expect("Input stream failed to start");
     cable_stream.play().expect("Cable stream failed to start");
+    output_stream.play().expect("Output stream failed to start");
 
-    let keep_resampling = Arc::new(AtomicBool::new(true));
+    let global_flag = Arc::new(AtomicBool::new(true));
 
-    let mic_flag = keep_resampling.clone();
-    let mic_resampling_ratio = cable_config.sample_rate as f64 / input_config.sample_rate as f64;
-    let mic_resample_config = ResampleConfig {
-        input_channels: input_config.channels as usize,
-        chunk_size: context.mic_resampler.chunk_size,
-        ratio: mic_resampling_ratio,
-        start_delay: Duration::from_millis(context.mic_resampler.start_delay_ms),
-        empty_buffer_retry_delay: Duration::from_millis(context.mic_resampler.input_poll_ms),
-    };
-
-    let mic_resample_thread = thread::spawn(move || {
-        let mic_resampler = MicResampler {
-            config: mic_resample_config,
-            flag: mic_flag,
-            input_consumer,
-            output_producer,
+    let mic_resampler_thread = {
+        let mic_flag = global_flag.clone();
+        let mic_resampling_ratio =
+            cable_config.sample_rate as f64 / input_config.sample_rate as f64;
+        let mic_resample_config = ResampleConfig {
+            input_channels: input_config.channels as usize,
+            chunk_size: context.mic_resampler.chunk_size,
+            ratio: mic_resampling_ratio,
+            start_delay: Duration::from_millis(context.mic_resampler.start_delay_ms),
+            empty_buffer_retry_delay: Duration::from_millis(context.mic_resampler.input_poll_ms),
         };
 
-        mic_resampler.run();
-    });
+        thread::spawn(move || {
+            let mic_resampler = MicResampler {
+                config: mic_resample_config,
+                flag: mic_flag,
+                raw_cons: raw_input_cons,
+                resampled_prod: resampled_input_prod,
+            };
+
+            mic_resampler.run();
+        })
+    };
 
     let clip_loading_generation = Arc::new(AtomicBool::new(true));
-    let clip_resampling_generation = Arc::new(AtomicBool::new(true));
+    let clip_linking_generation = Arc::new(AtomicBool::new(true));
 
-    let clips_flag = keep_resampling.clone();
-    let clips_resampling_generation_flag = Arc::clone(&clip_resampling_generation);
-    let clips_clone = Arc::clone(clips);
-    let active_sound_clone = Arc::clone(&active_sound);
-    let clips_resample_config = ResampleConfig {
-        input_channels: 2,
-        chunk_size: context.clips_resampler.chunk_size,
-        ratio: cable_config.sample_rate as f64 / context.storage_settings.sounds_rate as f64,
-        start_delay: Duration::from_millis(context.clips_resampler.start_delay_ms),
-        empty_buffer_retry_delay: Duration::from_millis(context.clips_resampler.clip_poll_ms),
-    };
-
-    let clips_resample_thread = thread::spawn(move || {
-        let clips_resampler = ClipsResampler {
-            config: clips_resample_config,
-            flag: clips_flag,
-            generation_flag: clips_resampling_generation_flag,
-            clips: clips_clone,
-            active_sound: active_sound_clone,
-            clip_buffer_len: clips_buffer_len,
-            loaded_clip_consumer: loaded_clips_consumer,
-            output_producer: clips_producer,
+    let output_clips_resampler_thread = {
+        let clips_flag = global_flag.clone();
+        let clips_resample_config = ResampleConfig {
+            input_channels: 2, // !TODO
+            chunk_size: context.clips_resampler.chunk_size,
+            ratio: cable_config.sample_rate as f64 / context.storage_settings.sounds_rate as f64,
+            start_delay: Duration::from_millis(context.clips_resampler.start_delay_ms),
+            empty_buffer_retry_delay: Duration::from_millis(context.clips_resampler.clip_poll_ms),
         };
 
-        clips_resampler.run();
-    });
+        thread::spawn(move || {
+            let clips_resampler = ClipsResampler {
+                config: clips_resample_config,
+                flag: clips_flag,
+                linked_clip_cons: raw_clips_output_cons,
+                output_prod: resampled_clips_output_prod,
+            };
 
-    let sound_loading_flag = keep_resampling.clone();
-    let clip_loading_generation_flag = Arc::clone(&clip_loading_generation);
-    let clips_clone = Arc::clone(clips);
-    let active_sound_clone = Arc::clone(&active_sound);
-    let sound_loading_config = SoundLoadingConfig {
-        sounds_saved_channels: context.storage_settings.sounds_channels,
-        empty_buffer_retry_delay: Duration::from_millis(context.sound_loader.clip_poll_ms),
-        next_read_delay: Duration::from_millis(context.sound_loader.read_poll_ms),
-        generational_clear_waiting: Duration::from_micros(context.sound_loader.clear_poll_us),
+            clips_resampler.run();
+        })
     };
 
-    let sound_loading_thread = thread::spawn(move || {
-        let sound_loader = SoundLoader {
-            config: sound_loading_config,
-            flag: sound_loading_flag,
-            generation_flag: clip_loading_generation_flag,
-            resampling_generation_flag: clip_resampling_generation,
-            clips: clips_clone,
-            active_sound: active_sound_clone,
-            loaded_clip_producer: loaded_clips_producer,
+    let cable_clips_resampler_thread = {
+        let clips_flag = global_flag.clone();
+        let clips_resample_config = ResampleConfig {
+            input_channels: 2, // !TODO
+            chunk_size: context.clips_resampler.chunk_size,
+            ratio: cable_config.sample_rate as f64 / context.storage_settings.sounds_rate as f64,
+            start_delay: Duration::from_millis(context.clips_resampler.start_delay_ms),
+            empty_buffer_retry_delay: Duration::from_millis(context.clips_resampler.clip_poll_ms),
         };
 
-        sound_loader.run();
-    });
+        thread::spawn(move || {
+            let clips_resampler = ClipsResampler {
+                config: clips_resample_config,
+                flag: clips_flag,
+                linked_clip_cons: raw_clips_cable_cons,
+                output_prod: resampled_clips_cable_prod,
+            };
+
+            clips_resampler.run();
+        })
+    };
+
+    let sound_loader_thread = {
+        let sound_loading_flag = global_flag.clone();
+        let clip_loading_generation_flag = Arc::clone(&clip_loading_generation);
+        let clips_linking_generation_flag = Arc::clone(&clip_linking_generation);
+        let clips_clone = Arc::clone(clips);
+        let active_sound_clone = Arc::clone(&active_sound);
+        let sound_loading_config = SoundLoadingConfig {
+            sounds_saved_channels: context.storage_settings.sounds_channels,
+            empty_buffer_retry_delay: Duration::from_millis(context.sound_loader.clip_poll_ms),
+            next_read_delay: Duration::from_millis(context.sound_loader.read_poll_ms),
+            generational_clear_waiting: Duration::from_micros(context.sound_loader.clear_poll_us),
+        };
+
+        thread::spawn(move || {
+            let sound_loader = SoundLoader {
+                config: sound_loading_config,
+                flag: sound_loading_flag,
+                generation_flag: clip_loading_generation_flag,
+                resampling_generation_flag: clips_linking_generation_flag,
+                clips: clips_clone,
+                active_sound: active_sound_clone,
+                loaded_clip_producer: loaded_clips_prod,
+            };
+
+            sound_loader.run();
+        })
+    };
+
+    let sound_linker_thread = {
+        let sound_linker_flag = global_flag.clone();
+        let active_sound_clone = Arc::clone(&active_sound);
+        let clips_clone = Arc::clone(clips);
+        let clips_linking_generation_flag = Arc::clone(&clip_linking_generation);
+        let sound_linker_config = SoundLinkerConfig {
+            low_fullness: 0.15,
+            high_fullness: 0.9,
+            max_stall_time: Duration::from_millis(500),
+            critical_full_buffer_delay: Duration::from_millis(10),
+            full_buffer_delay: Duration::from_millis(50),
+            empty_buffer_delay: Duration::from_millis(50),
+        };
+
+        thread::spawn(move || {
+            let sound_linker = SoundLinker {
+                config: sound_linker_config,
+                flag: sound_linker_flag,
+                active_sound: active_sound_clone,
+                clips: clips_clone,
+                generation_flag: clips_linking_generation_flag,
+                raw_clip_cons: loaded_clips_cons,
+                output_prod: raw_clips_output_prod,
+                cable_prod: raw_clips_cable_prod,
+            };
+
+            sound_linker.run();
+        })
+    };
 
     let input_name = input_device.description().unwrap().name().to_string();
     let output_name = output_device.description().unwrap().name().to_string();
@@ -270,7 +352,7 @@ fn run_soundpad(
             channels: cable_config.channels,
         },
         io_ratio: output_config.sample_rate as f64 / input_config.sample_rate as f64,
-        ic_ratio: mic_resampling_ratio,
+        ic_ratio: cable_config.sample_rate as f64 / input_config.sample_rate as f64,
     };
 
     let mut last_output = String::new();
@@ -383,10 +465,12 @@ fn run_soundpad(
         }
     };
 
-    keep_resampling.store(false, Ordering::Relaxed);
-    let _ = mic_resample_thread.join();
-    let _ = clips_resample_thread.join();
-    let _ = sound_loading_thread.join();
+    global_flag.store(false, Ordering::Relaxed);
+    let _ = mic_resampler_thread.join();
+    let _ = output_clips_resampler_thread.join();
+    let _ = cable_clips_resampler_thread.join();
+    let _ = sound_loader_thread.join();
+    let _ = sound_linker_thread.join();
 
     is_exiting
 }
