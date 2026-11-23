@@ -223,7 +223,7 @@ impl SoundLinker {
             matches!(output_state, BufferState::Low) || matches!(cable_state, BufferState::Low);
 
         let output_high = matches!(output_state, BufferState::High | BufferState::HighStalls);
-        let cable_high = matches!(output_state, BufferState::High | BufferState::HighStalls);
+        let cable_high = matches!(cable_state, BufferState::High | BufferState::HighStalls);
 
         (
             (output_high && cable_high)
