@@ -38,8 +38,22 @@ pub struct SoundLoaderSettings {
     pub clip_poll_ms: u64,
     /// How often to check if new samples needed when not idle
     pub read_poll_ms: u64,
-    /// How often to check if buffer clear happen
-    pub clear_poll_us: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoundLinkerSettings {
+    /// Buffer fullness below which a buffer is considered starving
+    pub low_fullness: f64,
+    /// Buffer fullness above which a buffer is considered nearly full
+    pub high_fullness: f64,
+    /// How long a buffer may stay nearly full before treated as stalled
+    pub max_stall_time_ms: u64,
+    /// Delay between linker iterations when both buffers are nearly full
+    pub critical_full_buffer_delay_ms: u64,
+    /// Delay between linker iterations when a buffer is nearly full
+    pub full_buffer_delay_ms: u64,
+    /// Delay between linker iterations when there is no sound to link
+    pub empty_buffer_delay_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

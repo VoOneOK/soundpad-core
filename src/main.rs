@@ -1,14 +1,14 @@
 use core::f32;
 use cpal::{
-    Host,
     traits::{DeviceTrait, StreamTrait},
+    Host,
 };
 use std::{
     collections::HashMap,
     fmt::Write,
     sync::{
-        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
     },
     thread,
     time::Duration,
@@ -16,12 +16,12 @@ use std::{
 use uuid::Uuid;
 
 use soundpad_core::{
-    ActiveSound, CHUNK_SIZE, GenerationAtomic, SamplesChunk, devices,
+    devices,
     resample::{ClipsResampler, MicResampler, ResampleConfig},
     ring_buffers,
     settings::{
-        BuffersSettings, ClipsResamplerSettings, MicResamplerSettings, SoundLoaderSettings,
-        StorageSettings,
+        BuffersSettings, ClipsResamplerSettings, MicResamplerSettings, SoundLinkerSettings,
+        SoundLoaderSettings, StorageSettings,
     },
     sound_linker::{SoundLinker, SoundLinkerConfig},
     sound_load::{SoundLoader, SoundLoadingConfig},
@@ -29,6 +29,7 @@ use soundpad_core::{
     storage::{self, Clip, SoundsConfig},
     streams,
     ui::{self, UIContext, UIDevice},
+    ActiveSound, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
 };
 
 #[derive(Debug)]
@@ -37,6 +38,7 @@ pub struct SoundpadContext {
     mic_resampler: MicResamplerSettings,
     clips_resampler: ClipsResamplerSettings,
     sound_loader: SoundLoaderSettings,
+    sound_linker: SoundLinkerSettings,
     storage_settings: StorageSettings,
     storage_paths: storage::StoragePaths,
     sounds_config: SoundsConfig,
@@ -96,7 +98,14 @@ fn main() {
         sound_loader: SoundLoaderSettings {
             clip_poll_ms: 200,
             read_poll_ms: 150,
-            clear_poll_us: 20,
+        },
+        sound_linker: SoundLinkerSettings {
+            low_fullness: 0.15,
+            high_fullness: 0.9,
+            max_stall_time_ms: 1000,
+            critical_full_buffer_delay_ms: 10,
+            full_buffer_delay_ms: 50,
+            empty_buffer_delay_ms: 50,
         },
         storage_settings: StorageSettings {
             sounds_channels: 2,
@@ -296,12 +305,14 @@ fn run_soundpad(
         let clips_clone = Arc::clone(clips);
         let generation_clone = Arc::clone(&generation);
         let sound_linker_config = SoundLinkerConfig {
-            low_fullness: 0.15,
-            high_fullness: 0.9,
-            max_stall_time: Duration::from_millis(1000),
-            critical_full_buffer_delay: Duration::from_millis(10),
-            full_buffer_delay: Duration::from_millis(50),
-            empty_buffer_delay: Duration::from_millis(50),
+            low_fullness: context.sound_linker.low_fullness,
+            high_fullness: context.sound_linker.high_fullness,
+            max_stall_time: Duration::from_millis(context.sound_linker.max_stall_time_ms),
+            critical_full_buffer_delay: Duration::from_millis(
+                context.sound_linker.critical_full_buffer_delay_ms,
+            ),
+            full_buffer_delay: Duration::from_millis(context.sound_linker.full_buffer_delay_ms),
+            empty_buffer_delay: Duration::from_millis(context.sound_linker.empty_buffer_delay_ms),
         };
 
         thread::spawn(move || {
