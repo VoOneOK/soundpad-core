@@ -26,12 +26,32 @@ This soundpad is multiple threads working together in sync:
 2. `Cpal`'s input stream gets microphone samples
 3. Microphone resampling and channel conversion
 4. Sounds loading: dynamically loads sounds from the disk to ram just in time, keeps ram usage low
-5. Sounds resampling and channel conversion (reads preloaded samples first, then dynamically loaded ones)
-6. `Cpal`'s output stream merges microphone and sounds and passes to `vb audio`
+5. Sound linking: routes clip samples to both output and cable paths, mixing preloaded heads with dynamically loaded tails
+6. Sounds resampling and channel conversion (output and cable paths separately)
+7. `Cpal`'s output stream plays sounds
+8. `Cpal`'s cable stream merges microphone and sounds and passes to `vb audio` (self-hear)
+
+## Clip streaming protocol
+
+Sounds are streamed as `SamplesChunk`s of up to 512 samples instead of raw samples:
+
+- every chunk is stamped with a `generation` number, bumped on every play/stop, so consumers drop everything left from a previous sound
+- `len` holds the number of valid samples in the chunk, everything past it is zero padding
+- a chunk with `len == 0` is an end-of-sound marker: consumers flush their resampler tails on it, so a clip is never cut short
+
+## Testing
+
+Integration tests live in `tests/`, the specs they are based on live next to them in `tests/*.md`. Run with:
+
+```
+cargo test
+```
+
+Covered: exact sample transmission of the loader, the linker, and the loader + linker pair (both output rings), stale generation drops, end markers.
 
 ## WIP!!!
 
-This soundpad already has basic soundpad functionality: microphone switch, sound playing. My casual tests show instant reaction to play command. Though still a lot of necessary features missing. Check the Roadmap for the list of planned features
+This soundpad already has basic soundpad functionality: microphone switch, sound playing. Integration tests cover the streaming pipeline, fresh known issues live in [TODO.md](./TODO.md). Still a lot of necessary features missing. Check the Roadmap for the list of planned features
 
 ## Roadmap
 
@@ -46,7 +66,6 @@ This soundpad already has basic soundpad functionality: microphone switch, sound
 - make few silent fails more noticeable (ones those maybe should not be silent)
 - add config backups (if read of config failed, attempt to use last stable version)
 - support non-f32 configs for input and output (not sure if needed)
-- self hear for sounds (yeah, right now only your friends hear sounds, poor guys 😭 (or poor you?) )
 
 ### Step 2 - move from an app to an engine
 
