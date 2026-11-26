@@ -15,32 +15,24 @@ use std::{
 };
 use uuid::Uuid;
 
-use crate::{
+use soundpad_core::{
+    ActiveSound, CHUNK_SIZE, GenerationAtomic, SamplesChunk, devices,
     resample::{ClipsResampler, MicResampler, ResampleConfig},
+    ring_buffers,
     settings::{
         BuffersSettings, ClipsResamplerSettings, MicResamplerSettings, SoundLoaderSettings,
         StorageSettings,
     },
     sound_linker::{SoundLinker, SoundLinkerConfig},
     sound_load::{SoundLoader, SoundLoadingConfig},
-    storage::{Clip, SoundsConfig},
-    ui::{UIContext, UIDevice},
+    sounds,
+    storage::{self, Clip, SoundsConfig},
+    streams,
+    ui::{self, UIContext, UIDevice},
 };
 
-mod devices;
-mod resample;
-mod ring_buffers;
-mod settings;
-mod sound_linker;
-mod sound_load;
-mod sounds;
-mod storage;
-mod streams;
-mod ui;
-mod utilities;
-
 #[derive(Debug)]
-struct SoundpadContext {
+pub struct SoundpadContext {
     buffers: BuffersSettings,
     mic_resampler: MicResamplerSettings,
     clips_resampler: ClipsResamplerSettings,
@@ -48,12 +40,6 @@ struct SoundpadContext {
     storage_settings: StorageSettings,
     storage_paths: storage::StoragePaths,
     sounds_config: SoundsConfig,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ActiveSound {
-    uuid: uuid::Uuid,
-    position: usize,
 }
 
 fn main() {
@@ -150,29 +136,33 @@ fn run_soundpad(
             / context.buffers.output_sec) as usize,
     );
 
-    let clips_buffer_len = (cable_config.sample_rate as f64
-        * cable_config.channels as f64
-        * context.buffers.clips_sec) as usize;
+    let highest_samples_per_sec = (cable_config.sample_rate * cable_config.channels as u32)
+        .max(output_config.sample_rate * output_config.channels as u32);
+
+    let clips_samples_buffer_len =
+        (highest_samples_per_sec as f64 * context.buffers.clips_sec) as usize;
+
+    let clips_chunks_buffer_len = clips_samples_buffer_len.div_ceil(CHUNK_SIZE);
 
     // sound loader -> sound linker
     let (loaded_clips_prod, loaded_clips_cons) =
-        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+        ring_buffers::create_ring_buffer::<SamplesChunk>(clips_chunks_buffer_len);
 
     // sound linker -> output resampling
     let (raw_clips_output_prod, raw_clips_output_cons) =
-        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+        ring_buffers::create_ring_buffer::<SamplesChunk>(clips_chunks_buffer_len);
 
     // output resampling -> cpal output
     let (resampled_clips_output_prod, resampled_clips_output_cons) =
-        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+        ring_buffers::create_ring_buffer::<f32>(clips_samples_buffer_len);
 
     // sound linker -> cable resampling
     let (raw_clips_cable_prod, raw_clips_cable_cons) =
-        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+        ring_buffers::create_ring_buffer::<SamplesChunk>(clips_chunks_buffer_len);
 
     // cable resampling -> cpal cable
     let (resampled_clips_cable_prod, resampled_clips_cable_cons) =
-        ring_buffers::create_ring_buffer::<f32>(clips_buffer_len);
+        ring_buffers::create_ring_buffer::<f32>(clips_samples_buffer_len);
 
     let input_stream = streams::input_stream(&input_device, input_config, raw_input_prod);
     let cable_stream = streams::cable_stream(
@@ -201,6 +191,7 @@ fn run_soundpad(
     output_stream.play().expect("Output stream failed to start");
 
     let global_flag = Arc::new(AtomicBool::new(true));
+    let generation = Arc::new(GenerationAtomic::new(0));
 
     let mic_resampler_thread = {
         let mic_flag = global_flag.clone();
@@ -226,11 +217,9 @@ fn run_soundpad(
         })
     };
 
-    let clip_loading_generation = Arc::new(AtomicBool::new(true));
-    let clip_linking_generation = Arc::new(AtomicBool::new(true));
-
     let output_clips_resampler_thread = {
         let clips_flag = global_flag.clone();
+        let generation_clone = Arc::clone(&generation);
         let clips_resample_config = ResampleConfig {
             input_channels: 2, // !TODO
             chunk_size: context.clips_resampler.chunk_size,
@@ -243,6 +232,7 @@ fn run_soundpad(
             let clips_resampler = ClipsResampler {
                 config: clips_resample_config,
                 flag: clips_flag,
+                generation: generation_clone,
                 linked_clip_cons: raw_clips_output_cons,
                 output_prod: resampled_clips_output_prod,
             };
@@ -253,6 +243,7 @@ fn run_soundpad(
 
     let cable_clips_resampler_thread = {
         let clips_flag = global_flag.clone();
+        let generation_clone = Arc::clone(&generation);
         let clips_resample_config = ResampleConfig {
             input_channels: 2, // !TODO
             chunk_size: context.clips_resampler.chunk_size,
@@ -265,6 +256,7 @@ fn run_soundpad(
             let clips_resampler = ClipsResampler {
                 config: clips_resample_config,
                 flag: clips_flag,
+                generation: generation_clone,
                 linked_clip_cons: raw_clips_cable_cons,
                 output_prod: resampled_clips_cable_prod,
             };
@@ -275,23 +267,20 @@ fn run_soundpad(
 
     let sound_loader_thread = {
         let sound_loading_flag = global_flag.clone();
-        let clip_loading_generation_flag = Arc::clone(&clip_loading_generation);
-        let clips_linking_generation_flag = Arc::clone(&clip_linking_generation);
+        let generation_clone = Arc::clone(&generation);
         let clips_clone = Arc::clone(clips);
         let active_sound_clone = Arc::clone(&active_sound);
         let sound_loading_config = SoundLoadingConfig {
             sounds_saved_channels: context.storage_settings.sounds_channels,
             empty_buffer_retry_delay: Duration::from_millis(context.sound_loader.clip_poll_ms),
             next_read_delay: Duration::from_millis(context.sound_loader.read_poll_ms),
-            generational_clear_waiting: Duration::from_micros(context.sound_loader.clear_poll_us),
         };
 
         thread::spawn(move || {
             let sound_loader = SoundLoader {
                 config: sound_loading_config,
                 flag: sound_loading_flag,
-                generation_flag: clip_loading_generation_flag,
-                resampling_generation_flag: clips_linking_generation_flag,
+                generation: generation_clone,
                 clips: clips_clone,
                 active_sound: active_sound_clone,
                 loaded_clip_producer: loaded_clips_prod,
@@ -305,11 +294,11 @@ fn run_soundpad(
         let sound_linker_flag = global_flag.clone();
         let active_sound_clone = Arc::clone(&active_sound);
         let clips_clone = Arc::clone(clips);
-        let clips_linking_generation_flag = Arc::clone(&clip_linking_generation);
+        let generation_clone = Arc::clone(&generation);
         let sound_linker_config = SoundLinkerConfig {
             low_fullness: 0.15,
             high_fullness: 0.9,
-            max_stall_time: Duration::from_millis(500),
+            max_stall_time: Duration::from_millis(1000),
             critical_full_buffer_delay: Duration::from_millis(10),
             full_buffer_delay: Duration::from_millis(50),
             empty_buffer_delay: Duration::from_millis(50),
@@ -321,7 +310,7 @@ fn run_soundpad(
                 flag: sound_linker_flag,
                 active_sound: active_sound_clone,
                 clips: clips_clone,
-                generation_flag: clips_linking_generation_flag,
+                generation: generation_clone,
                 raw_clip_cons: loaded_clips_cons,
                 output_prod: raw_clips_output_prod,
                 cable_prod: raw_clips_cable_prod,
@@ -442,7 +431,7 @@ fn run_soundpad(
                             position: 0,
                         });
 
-                        clip_loading_generation.store(false, Ordering::Relaxed);
+                        generation.fetch_add(1, Ordering::Relaxed);
 
                         last_output = "Playing...".into();
                     }
@@ -455,7 +444,7 @@ fn run_soundpad(
                 let mut active_sound_writable = active_sound.write().unwrap();
                 *active_sound_writable = None;
 
-                clip_loading_generation.store(false, Ordering::Relaxed);
+                generation.fetch_add(1, Ordering::Relaxed);
 
                 last_output = "Stopped".into();
             }

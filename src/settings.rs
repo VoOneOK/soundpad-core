@@ -6,7 +6,7 @@ pub struct BuffersSettings {
     pub input_sec: f64,
     /// Output ring buffer length in seconds (0.2 for 200 ms)
     pub output_sec: f64,
-    /// Clips and loaded clips ring buffer length in seconds (0.2 for 200 ms)
+    /// All clip samples buffers' length in seconds (0.2 for 200 ms)
     pub clips_sec: f64,
 }
 

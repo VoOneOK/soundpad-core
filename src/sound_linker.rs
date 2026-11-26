@@ -1,8 +1,8 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
     },
     thread,
     time::{Duration, Instant},
@@ -12,10 +12,10 @@ use ringbuf::traits::{Consumer, Observer, Producer};
 use uuid::Uuid;
 
 use crate::{
-    ActiveSound,
     ring_buffers::{RBConsumer, RBProducer},
     storage::Clip,
     utilities::fullness,
+    ActiveSound, Generation, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
 };
 
 #[derive(Debug)]
@@ -41,27 +41,19 @@ pub struct SoundLinker {
     pub flag: Arc<AtomicBool>,
     pub active_sound: Arc<RwLock<Option<ActiveSound>>>,
     pub clips: Arc<RwLock<HashMap<Uuid, Clip>>>,
-    pub generation_flag: Arc<AtomicBool>,
-    pub raw_clip_cons: RBConsumer<f32>,
-    pub output_prod: RBProducer<f32>,
-    pub cable_prod: RBProducer<f32>,
+    pub generation: Arc<GenerationAtomic>,
+    pub raw_clip_cons: RBConsumer<SamplesChunk>,
+    pub output_prod: RBProducer<SamplesChunk>,
+    pub cable_prod: RBProducer<SamplesChunk>,
 }
 
 impl SoundLinker {
     pub fn run(mut self) {
         let mut output_buffer_stall: Option<Instant> = None;
         let mut cable_buffer_stall: Option<Instant> = None;
-        let mut loaded_buffer: Vec<f32> = Vec::new();
 
-        loop {
-            if !self.flag.load(Ordering::Relaxed) {
-                break;
-            }
-
-            if !self.generation_flag.load(Ordering::Relaxed) {
-                self.raw_clip_cons.clear();
-                self.generation_flag.store(true, Ordering::Relaxed);
-            }
+        while self.flag.load(Ordering::Relaxed) {
+            let current_gen: Generation = self.generation.load(Ordering::Relaxed);
 
             let (output_high, cable_high) = {
                 let output_fullness = fullness(
@@ -91,7 +83,7 @@ impl SoundLinker {
                 (output_high, cable_high)
             };
 
-            let (uuid, start_position) = {
+            let (uuid, mut start_position) = {
                 let active_sound_readable = self.active_sound.read().unwrap();
 
                 let active_sound_readable = match active_sound_readable.as_ref() {
@@ -121,19 +113,57 @@ impl SoundLinker {
 
             let (pushed_samples, total_samples) = match clip {
                 Clip::Preloaded(samples) => {
-                    let samples_to_push = calc_vacant(
-                        samples.len() - start_position,
+                    let samples_left = samples.len() - start_position;
+
+                    let chunks_to_push = calc_vacant(
+                        samples_left.div_ceil(CHUNK_SIZE),
                         self.output_prod.vacant_len(),
                         output_high,
                         self.cable_prod.vacant_len(),
                         cable_high,
                     );
 
-                    let slice = &samples[start_position..(start_position + samples_to_push)];
-                    let _ = self.output_prod.push_slice(slice);
-                    let _ = self.cable_prod.push_slice(slice);
+                    let old_pos = start_position;
+                    let available_full_chunks = samples_left / CHUNK_SIZE;
+                    let full_chunks_to_push = chunks_to_push.min(available_full_chunks);
 
-                    (samples_to_push, samples.len())
+                    for _ in 0..full_chunks_to_push {
+                        let arr: [f32; CHUNK_SIZE] = samples
+                            [start_position..(start_position + CHUNK_SIZE)]
+                            .try_into()
+                            .unwrap(); // Should not fail because of earlier checks
+
+                        let new_chunk = SamplesChunk {
+                            generation: current_gen,
+                            len: CHUNK_SIZE,
+                            samples: arr,
+                        };
+
+                        let _ = self.output_prod.try_push(new_chunk);
+                        let _ = self.cable_prod.try_push(new_chunk);
+
+                        start_position += CHUNK_SIZE;
+                    }
+
+                    if chunks_to_push > full_chunks_to_push {
+                        let samples_left = samples.len() - start_position;
+
+                        let mut arr = [0.0f32; CHUNK_SIZE];
+                        arr[..samples_left].copy_from_slice(&samples[start_position..]);
+
+                        let new_chunk = SamplesChunk {
+                            generation: current_gen,
+                            len: samples_left,
+                            samples: arr,
+                        };
+
+                        let _ = self.output_prod.try_push(new_chunk);
+                        let _ = self.cable_prod.try_push(new_chunk);
+
+                        start_position += samples_left;
+                    }
+
+                    (start_position - old_pos, samples.len())
                 }
                 Clip::Partial {
                     head,
@@ -143,53 +173,97 @@ impl SoundLinker {
                     let full_amount = *full_amount;
                     let preloaded_amount = head.len();
 
-                    let samples_to_push = calc_vacant(
-                        full_amount - start_position,
-                        self.output_prod.vacant_len(),
-                        output_high,
-                        self.cable_prod.vacant_len(),
-                        cable_high,
-                    );
+                    let head_left = preloaded_amount.saturating_sub(start_position);
 
-                    if samples_to_push == 0 {
-                        continue;
-                    }
+                    if head_left > 0 {
+                        let chunks_to_push = calc_vacant(
+                            head_left.div_ceil(CHUNK_SIZE),
+                            self.output_prod.vacant_len(),
+                            output_high,
+                            self.cable_prod.vacant_len(),
+                            cable_high,
+                        );
 
-                    let left_preloaded = preloaded_amount.overflowing_sub(start_position);
+                        let old_pos = start_position;
+                        let full_chunks_to_push = chunks_to_push.min(head_left / CHUNK_SIZE);
 
-                    let preloaded_samples_to_push = if left_preloaded.1 {
-                        0
+                        for _ in 0..full_chunks_to_push {
+                            let arr: [f32; CHUNK_SIZE] = head
+                                [start_position..(start_position + CHUNK_SIZE)]
+                                .try_into()
+                                .unwrap(); // Should not fail because of earlier checks
+
+                            let new_chunk = SamplesChunk {
+                                generation: current_gen,
+                                len: CHUNK_SIZE,
+                                samples: arr,
+                            };
+
+                            let _ = self.output_prod.try_push(new_chunk);
+                            let _ = self.cable_prod.try_push(new_chunk);
+
+                            start_position += CHUNK_SIZE;
+                        }
+
+                        if chunks_to_push > full_chunks_to_push {
+                            let head_left = preloaded_amount - start_position;
+
+                            let mut arr = [0.0f32; CHUNK_SIZE];
+                            arr[..head_left].copy_from_slice(&head[start_position..]);
+
+                            let new_chunk = SamplesChunk {
+                                generation: current_gen,
+                                len: head_left,
+                                samples: arr,
+                            };
+
+                            let _ = self.output_prod.try_push(new_chunk);
+                            let _ = self.cable_prod.try_push(new_chunk);
+
+                            start_position += head_left;
+                        }
+
+                        (start_position - old_pos, full_amount)
                     } else {
-                        samples_to_push.min(left_preloaded.0)
-                    };
+                        drop(clips_readable);
 
-                    if preloaded_samples_to_push > 0 {
-                        let slice =
-                            &head[start_position..(start_position + preloaded_samples_to_push)];
-                        let _ = self.output_prod.push_slice(slice);
-                        let _ = self.cable_prod.push_slice(slice);
+                        let loaded_left = full_amount - start_position;
+
+                        let chunks_to_forward = calc_vacant(
+                            loaded_left.div_ceil(CHUNK_SIZE),
+                            self.output_prod.vacant_len(),
+                            output_high,
+                            self.cable_prod.vacant_len(),
+                            cable_high,
+                        );
+
+                        let mut pushed_samples = 0;
+                        let mut forwarded_chunks = 0;
+
+                        while forwarded_chunks < chunks_to_forward {
+                            let Some(chunk) = self.raw_clip_cons.try_pop() else {
+                                break;
+                            };
+
+                            if chunk.generation != current_gen {
+                                continue;
+                            }
+
+                            let _ = self.output_prod.try_push(chunk);
+                            let _ = self.cable_prod.try_push(chunk);
+
+                            pushed_samples += chunk.len;
+                            forwarded_chunks += 1;
+                            start_position += chunk.len;
+                        }
+
+                        if pushed_samples == 0 {
+                            thread::sleep(self.config.empty_buffer_delay);
+                            continue;
+                        }
+
+                        (pushed_samples, full_amount)
                     }
-
-                    drop(clips_readable);
-
-                    let loaded_samples_to_push = samples_to_push - preloaded_samples_to_push;
-
-                    if loaded_samples_to_push > loaded_buffer.len() {
-                        loaded_buffer.resize(loaded_samples_to_push, 0.0);
-                    }
-
-                    let slice_len = self
-                        .raw_clip_cons
-                        .pop_slice(&mut loaded_buffer[..loaded_samples_to_push]);
-
-                    let samples_needed = slice_len.min(loaded_samples_to_push);
-
-                    let slice = &loaded_buffer[..samples_needed];
-
-                    let _ = self.output_prod.push_slice(slice);
-                    let _ = self.cable_prod.push_slice(slice);
-
-                    (preloaded_samples_to_push + samples_needed, full_amount)
                 }
                 Clip::NotLoaded { error: _, path: _ } => {
                     let mut active_sound_writable = self.active_sound.write().unwrap();
@@ -202,12 +276,41 @@ impl SoundLinker {
                 continue;
             }
 
-            let mut active_sound_writable = self.active_sound.write().unwrap();
+            if total_samples == start_position {
+                // End-of-sound marker (zero-length chunk), it makes the consumers
+                // flush the resampling tails of the finished sound
+                let marker = SamplesChunk {
+                    generation: current_gen,
+                    len: 0,
+                    samples: [0.0; CHUNK_SIZE],
+                };
 
-            if total_samples == start_position + pushed_samples {
-                *active_sound_writable = None;
+                loop {
+                    let out_pushed = self.output_prod.try_push(marker).is_ok();
+                    let cable_pushed = self.cable_prod.try_push(marker).is_ok();
+
+                    if (out_pushed && cable_pushed) || !self.flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+
+                    thread::sleep(self.config.full_buffer_delay);
+                }
+
+                let mut active_sound_writable = self.active_sound.write().unwrap();
+
+                if let Some(active) = active_sound_writable.as_mut() {
+                    if active.uuid == uuid {
+                        *active_sound_writable = None;
+                    }
+                }
             } else {
-                active_sound_writable.as_mut().unwrap().position += pushed_samples;
+                let mut active_sound_writable = self.active_sound.write().unwrap();
+
+                if let Some(active) = active_sound_writable.as_mut() {
+                    if active.uuid == uuid {
+                        active.position += pushed_samples;
+                    }
+                }
             }
         }
 
