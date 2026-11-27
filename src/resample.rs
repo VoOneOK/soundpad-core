@@ -4,17 +4,17 @@ use ringbuf::traits::{Consumer, Observer, Producer};
 use rubato::{Async, FixedAsync, Indexing, PolynomialDegree, Resampler};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
 };
 
 use crate::{
+    GenerationAtomic, SamplesChunk,
     ring_buffers::{RBConsumer, RBProducer},
     utilities::fullness,
-    GenerationAtomic, SamplesChunk,
 };
 
 #[derive(Debug)]
@@ -45,7 +45,29 @@ pub struct MicResampler {
 }
 
 impl MicResampler {
-    pub fn run(mut self) {
+    pub fn run(self) {
+        if self.config.ratio == 1.0 {
+            println!("Mic resampling skipped: rates match");
+            self.stream_unchanged();
+        } else {
+            self.run_resampling();
+        }
+
+        println!("Mic resampling thread stopped");
+    }
+
+    fn stream_unchanged(mut self) {
+        while self.flag.load(Ordering::Relaxed) {
+            match self.raw_cons.try_pop() {
+                Some(sample) => {
+                    let _ = self.resampled_prod.try_push(sample);
+                }
+                None => thread::sleep(self.config.empty_buffer_retry_delay),
+            }
+        }
+    }
+
+    fn run_resampling(mut self) {
         let empty_buffer_retry_delay = self.config.empty_buffer_retry_delay;
 
         let fill_indata = |indata: &mut Vec<f32>, amount| -> Fill {
@@ -69,8 +91,6 @@ impl MicResampler {
             |sample: f32| -> (bool, f64) { (self.resampled_prod.try_push(sample).is_ok(), 0.0) };
 
         start_resampling_loop(self.config, fill_indata, push_sample);
-
-        println!("Mic resampling thread stopped");
     }
 }
 
@@ -83,7 +103,48 @@ pub struct ClipsResampler {
 }
 
 impl ClipsResampler {
-    pub fn run(mut self) {
+    pub fn run(self) {
+        if self.config.ratio == 1.0 {
+            println!("Clips resampling skipped: rates match");
+            self.stream_unchanged();
+        } else {
+            self.run_resampling();
+        }
+
+        println!("Clips resampling thread stopped");
+    }
+
+    fn stream_unchanged(mut self) {
+        while self.flag.load(Ordering::Relaxed) {
+            let Some(chunk) = self.linked_clip_cons.try_pop() else {
+                thread::sleep(self.config.empty_buffer_retry_delay);
+                continue;
+            };
+
+            if chunk.generation != self.generation.load(Ordering::Relaxed) {
+                continue;
+            }
+
+            if chunk.len == 0 {
+                continue;
+            }
+
+            let mut pushed = 0;
+            while pushed < chunk.len {
+                let pushed_now = self
+                    .output_prod
+                    .push_slice(&chunk.samples[pushed..chunk.len]);
+
+                if pushed_now == 0 {
+                    thread::sleep(self.config.empty_buffer_retry_delay);
+                }
+
+                pushed += pushed_now;
+            }
+        }
+    }
+
+    fn run_resampling(mut self) {
         let empty_buffer_retry_delay = self.config.empty_buffer_retry_delay;
 
         let mut pending_chunk: Option<(SamplesChunk, usize)> = None;
@@ -155,8 +216,6 @@ impl ClipsResampler {
         };
 
         start_resampling_loop(self.config, fill_indata, push_sample);
-
-        println!("Clips resampling thread stopped");
     }
 }
 
