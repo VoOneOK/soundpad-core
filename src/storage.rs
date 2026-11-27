@@ -114,8 +114,9 @@ pub fn verify_and_load_sounds(
     sounds: &mut Vec<Sound>,
     sounds_dir: &Path,
     max_samples: usize,
-) -> HashMap<uuid::Uuid, Clip> {
+) -> (HashMap<uuid::Uuid, Clip>, usize) {
     let mut preloaded: HashMap<uuid::Uuid, Clip> = HashMap::new();
+    let mut preloaded_bytes = 0;
 
     sounds.retain(|sound| {
         let sound_path = sounds_dir.join(format!("{}.wav", sound.uuid));
@@ -142,6 +143,8 @@ pub fn verify_and_load_sounds(
             }
         };
 
+        preloaded_bytes += max_samples.min(reader.len() as usize) * std::mem::size_of::<f32>();
+
         preloaded.insert(
             sound.uuid.clone(),
             if samples.len() >= max_samples {
@@ -158,5 +161,5 @@ pub fn verify_and_load_sounds(
         true
     });
 
-    preloaded
+    (preloaded, preloaded_bytes)
 }

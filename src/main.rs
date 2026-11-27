@@ -70,11 +70,19 @@ fn main() {
 
     println!("Preloading sounds...");
 
-    let clips = Arc::new(RwLock::new(storage::verify_and_load_sounds(
+    let (clips, preloaded_bytes) = storage::verify_and_load_sounds(
         &mut sounds_config.sounds,
         &storage_paths.data.sounds_dir,
         (max_preload_size_mb * 1024 * 1024 / 4) as usize,
-    )));
+    );
+
+    println!(
+        "Preloaded {} clips ({:.1} MiB)",
+        clips.len(),
+        preloaded_bytes as f64 / 1024.0 / 1024.0
+    );
+
+    let clips = Arc::new(RwLock::new(clips));
 
     let host = cpal::default_host();
 
