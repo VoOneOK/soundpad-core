@@ -29,6 +29,7 @@ use soundpad_core::{
     storage::{self, Clip, SoundsConfig},
     streams,
     ui::{self, UIContext, UIDevice},
+    volume::{self, Volume},
     ActiveSound, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
 };
 
@@ -182,6 +183,8 @@ fn run_soundpad(
         ring_buffers::create_ring_buffer::<f32>(clips_samples_buffer_len);
 
     let input_stream = streams::input_stream(&input_device, input_config, raw_input_prod);
+    let mic_volume = Arc::new(Volume::new(volume::UNITY_PERCENT));
+
     let cable_stream = streams::cable_stream(
         &cable_device,
         cable_config,
@@ -192,6 +195,7 @@ fn run_soundpad(
         },
         resampled_input_cons,
         resampled_clips_cable_cons,
+        mic_volume.clone(),
     );
     let output_stream = streams::output_stream(
         &output_device,
@@ -466,6 +470,23 @@ fn run_soundpad(
                 generation.fetch_add(1, Ordering::Relaxed);
 
                 last_output = "Stopped".into();
+            }
+            "micvol" => {
+                if parts.len() < 2 {
+                    last_output = format!("Provide mic volume 0 - {}", volume::MAX_PERCENT).into();
+                    continue;
+                }
+
+                match parts[1].parse::<u32>() {
+                    Ok(percent) if percent <= volume::MAX_PERCENT => {
+                        mic_volume.set(percent);
+                        last_output = format!("Mic volume: {percent}, gain: {}", mic_volume.gain());
+                    }
+                    _ => {
+                        last_output =
+                            format!("Provide mic volume 0 - {}", volume::MAX_PERCENT).into()
+                    }
+                }
             }
             _ => {
                 last_output = format!("No command \"{}\"", parts[0]);

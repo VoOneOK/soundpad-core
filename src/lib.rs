@@ -11,6 +11,7 @@ pub mod storage;
 pub mod streams;
 pub mod ui;
 pub mod utilities;
+pub mod volume;
 
 pub type Generation = u16;
 pub type GenerationAtomic = AtomicU16;

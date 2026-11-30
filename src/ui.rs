@@ -16,6 +16,8 @@ pub struct UIContext {
     pub ic_ratio: f64,
 }
 
+use crate::volume;
+
 pub fn run_ui(context: &UIContext, last_output: &str) -> Result<String, String> {
     println!("{}[2J", 27 as char);
 
@@ -41,6 +43,10 @@ pub fn run_ui(context: &UIContext, last_output: &str) -> Result<String, String> 
         context.ic_ratio
     );
     println!("  list - list sounds                             |   ");
+    println!(
+        "  micvol x - microphone volume (0 - {})         |   ",
+        volume::MAX_PERCENT
+    );
 
     println!("{}", last_output);
     print!("> ");

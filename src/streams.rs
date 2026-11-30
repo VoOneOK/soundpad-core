@@ -1,7 +1,9 @@
-use cpal::{Device, Stream, StreamConfig, traits::DeviceTrait as _};
+use cpal::{traits::DeviceTrait as _, Device, Stream, StreamConfig};
 use ringbuf::traits::{Consumer as _, Observer, Producer as _};
+use std::sync::Arc;
 
 use crate::ring_buffers::{RBConsumer, RBProducer};
+use crate::volume::Volume;
 
 pub fn input_stream(
     device: &Device,
@@ -35,11 +37,12 @@ pub fn cable_stream(
     channels: CableChannels,
     mic_consumer: RBConsumer<f32>,
     clips_consumer: RBConsumer<f32>,
+    mic_volume: Arc<Volume>,
 ) -> Stream {
     device
         .build_output_stream(
             config,
-            cable_data_callback(channels, mic_consumer, clips_consumer),
+            cable_data_callback(channels, mic_consumer, clips_consumer, mic_volume),
             move |err| print!("Cable stream error {}", err),
             None,
         )
@@ -50,8 +53,10 @@ fn cable_data_callback(
     channels: CableChannels,
     mut mic_consumer: RBConsumer<f32>,
     mut clips_consumer: RBConsumer<f32>,
+    mic_volume: Arc<Volume>,
 ) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) -> () {
     move |data, _| {
+        let mic_gain = mic_volume.gain();
         let mut data_iter = data.chunks_exact_mut(2);
 
         for samples in &mut data_iter {
@@ -60,8 +65,8 @@ fn cable_data_callback(
             let clips_samples =
                 pop_and_convert_samples(channels.clips, channels.cable, &mut clips_consumer);
 
-            samples[0] = mix_samples(mic_samples[0], clips_samples[0]);
-            samples[1] = mix_samples(mic_samples[1], clips_samples[1]);
+            samples[0] = mix_samples(mic_samples[0] * mic_gain, clips_samples[0]);
+            samples[1] = mix_samples(mic_samples[1] * mic_gain, clips_samples[1]);
         }
 
         let remainder = data_iter.into_remainder();
