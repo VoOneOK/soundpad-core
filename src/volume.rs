@@ -4,7 +4,13 @@ pub const MAX_PERCENT: u32 = 200;
 pub const UNITY_PERCENT: u32 = 100;
 
 const DB_RANGE: f32 = 50.0;
+const BOOST_DB_RANGE: f32 = 6.0;
 
+/// Volume knob shared between the ui and audio threads, 0 - 200.
+///
+/// Same scale as Discord's `perceptual` (github.com/discord/perceptual):
+/// below 100 every 10 units of the knob are 5 dB (50 dB range total),
+/// above 100 the boost is linear in dB up to +6 dB at 200, 0 mutes.
 #[derive(Debug)]
 pub struct Volume(AtomicU32);
 
@@ -27,11 +33,13 @@ impl Volume {
             percent => {
                 let percent = percent as f32 / UNITY_PERCENT as f32;
 
-                if percent <= 1.0 {
-                    10f32.powf((percent - 1.0) * DB_RANGE / 20.0)
+                let db = if percent > 1.0 {
+                    (percent - 1.0) * BOOST_DB_RANGE
                 } else {
-                    percent
-                }
+                    percent * DB_RANGE - DB_RANGE
+                };
+
+                10f32.powf(db / 20.0)
             }
         }
     }
