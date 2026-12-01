@@ -1,21 +1,17 @@
-use cpal::{traits::DeviceTrait as _, Device, Stream, StreamConfig};
+use cpal::{Device, Stream, StreamConfig, traits::DeviceTrait as _};
 use ringbuf::traits::{Consumer as _, Observer, Producer as _};
 use std::sync::Arc;
 
-use crate::ring_buffers::{RBConsumer, RBProducer};
+use crate::ring_buffers::{RBCons, RBProd};
 use crate::volume::Volume;
 
-pub fn input_stream(
-    device: &Device,
-    config: StreamConfig,
-    mut producer: RBProducer<f32>,
-) -> Stream {
+pub fn input_stream(device: &Device, config: StreamConfig, mut prod: RBProd<f32>) -> Stream {
     device
         .build_input_stream(
             config,
             move |data: &[f32], &_: &cpal::InputCallbackInfo| {
                 for sample in data {
-                    let _ = producer.try_push(*sample);
+                    let _ = prod.try_push(*sample);
                 }
             },
             move |err| print!("Input stream error {}", err),
@@ -35,15 +31,15 @@ pub fn cable_stream(
     device: &Device,
     config: StreamConfig,
     channels: CableChannels,
-    mic_consumer: RBConsumer<f32>,
-    clips_consumer: RBConsumer<f32>,
+    mic_cons: RBCons<f32>,
+    clips_cons: RBCons<f32>,
     mic_volume: Arc<Volume>,
     sounds_volume: Arc<Volume>,
 ) -> Stream {
     device
         .build_output_stream(
             config,
-            cable_data_callback(channels, mic_consumer, clips_consumer, mic_volume, sounds_volume),
+            cable_data_callback(channels, mic_cons, clips_cons, mic_volume, sounds_volume),
             move |err| print!("Cable stream error {}", err),
             None,
         )
@@ -52,8 +48,8 @@ pub fn cable_stream(
 
 fn cable_data_callback(
     channels: CableChannels,
-    mut mic_consumer: RBConsumer<f32>,
-    mut clips_consumer: RBConsumer<f32>,
+    mut mic_cons: RBCons<f32>,
+    mut clips_cons: RBCons<f32>,
     mic_volume: Arc<Volume>,
     sounds_volume: Arc<Volume>,
 ) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) -> () {
@@ -64,18 +60,12 @@ fn cable_data_callback(
 
         for samples in &mut data_iter {
             let mic_samples =
-                pop_and_convert_samples(channels.input, channels.cable, &mut mic_consumer);
+                pop_and_convert_samples(channels.input, channels.cable, &mut mic_cons);
             let clips_samples =
-                pop_and_convert_samples(channels.clips, channels.cable, &mut clips_consumer);
+                pop_and_convert_samples(channels.clips, channels.cable, &mut clips_cons);
 
-            samples[0] = mix_samples(
-                mic_samples[0] * mic_gain,
-                clips_samples[0] * sounds_gain,
-            );
-            samples[1] = mix_samples(
-                mic_samples[1] * mic_gain,
-                clips_samples[1] * sounds_gain,
-            );
+            samples[0] = mix_samples(mic_samples[0] * mic_gain, clips_samples[0] * sounds_gain);
+            samples[1] = mix_samples(mic_samples[1] * mic_gain, clips_samples[1] * sounds_gain);
         }
 
         let remainder = data_iter.into_remainder();
@@ -93,13 +83,13 @@ pub fn output_stream(
     device: &Device,
     config: StreamConfig,
     channels: OutputChannels,
-    clips_consumer: RBConsumer<f32>,
+    clips_cons: RBCons<f32>,
     sounds_volume: Arc<Volume>,
 ) -> Stream {
     device
         .build_output_stream(
             config,
-            output_data_callback(channels, clips_consumer, sounds_volume),
+            output_data_callback(channels, clips_cons, sounds_volume),
             move |err| print!("Output stream error {}", err),
             None,
         )
@@ -108,7 +98,7 @@ pub fn output_stream(
 
 fn output_data_callback(
     channels: OutputChannels,
-    mut clips_consumer: RBConsumer<f32>,
+    mut clips_cons: RBCons<f32>,
     sounds_volume: Arc<Volume>,
 ) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) -> () {
     move |data, _| {
@@ -117,7 +107,7 @@ fn output_data_callback(
 
         for samples in &mut data_iter {
             let clips_samples =
-                pop_and_convert_samples(channels.clips, channels.output, &mut clips_consumer);
+                pop_and_convert_samples(channels.clips, channels.output, &mut clips_cons);
 
             samples[0] = clips_samples[0] * sounds_gain;
             samples[1] = clips_samples[1] * sounds_gain;
@@ -139,31 +129,22 @@ fn stereo_to_mono(a: f32, b: f32) -> f32 {
 fn pop_and_convert_samples(
     input_channels: u32,
     output_channels: u32,
-    consumer: &mut RBConsumer<f32>,
+    cons: &mut RBCons<f32>,
 ) -> [f32; 2] {
     if input_channels == output_channels {
-        if consumer.occupied_len() >= 2 {
-            [
-                consumer.try_pop().unwrap_or(0.0),
-                consumer.try_pop().unwrap_or(0.0),
-            ]
+        if cons.occupied_len() >= 2 {
+            [cons.try_pop().unwrap_or(0.0), cons.try_pop().unwrap_or(0.0)]
         } else {
             [0.0, 0.0]
         }
     } else if input_channels == 1 && output_channels == 2 {
-        let sample = consumer.try_pop().unwrap_or(0.0);
+        let sample = cons.try_pop().unwrap_or(0.0);
         return [sample, sample];
     } else if input_channels == 2 && output_channels == 1 {
-        if consumer.occupied_len() >= 4 {
+        if cons.occupied_len() >= 4 {
             return [
-                stereo_to_mono(
-                    consumer.try_pop().unwrap_or(0.0),
-                    consumer.try_pop().unwrap_or(0.0),
-                ),
-                stereo_to_mono(
-                    consumer.try_pop().unwrap_or(0.0),
-                    consumer.try_pop().unwrap_or(0.0),
-                ),
+                stereo_to_mono(cons.try_pop().unwrap_or(0.0), cons.try_pop().unwrap_or(0.0)),
+                stereo_to_mono(cons.try_pop().unwrap_or(0.0), cons.try_pop().unwrap_or(0.0)),
             ];
         } else {
             return [0.0, 0.0];

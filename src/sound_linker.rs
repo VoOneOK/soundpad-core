@@ -1,8 +1,8 @@
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -12,10 +12,11 @@ use ringbuf::traits::{Consumer, Observer, Producer};
 use uuid::Uuid;
 
 use crate::{
-    ring_buffers::{RBConsumer, RBProducer},
+    ActiveSound, CHUNK_SIZE, Generation, GenerationAtomic, SamplesChunk,
+    ring_buffers::{RBCons, RBProd},
     storage::Clip,
     utilities::fullness,
-    volume, ActiveSound, Generation, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
+    volume,
 };
 
 #[derive(Debug)]
@@ -42,9 +43,9 @@ pub struct SoundLinker {
     pub active_sound: Arc<RwLock<Option<ActiveSound>>>,
     pub clips: Arc<RwLock<HashMap<Uuid, Clip>>>,
     pub generation: Arc<GenerationAtomic>,
-    pub raw_clip_cons: RBConsumer<SamplesChunk>,
-    pub output_prod: RBProducer<SamplesChunk>,
-    pub cable_prod: RBProducer<SamplesChunk>,
+    pub raw_clip_cons: RBCons<SamplesChunk>,
+    pub output_prod: RBProd<SamplesChunk>,
+    pub cable_prod: RBProd<SamplesChunk>,
 }
 
 impl SoundLinker {

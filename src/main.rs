@@ -1,14 +1,14 @@
 use core::f32;
 use cpal::{
-    traits::{DeviceTrait, StreamTrait},
     Host,
+    traits::{DeviceTrait, StreamTrait},
 };
 use std::{
     collections::HashMap,
     fmt::Write,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
@@ -16,7 +16,7 @@ use std::{
 use uuid::Uuid;
 
 use soundpad_core::{
-    devices,
+    ActiveSound, CHUNK_SIZE, GenerationAtomic, SamplesChunk, devices,
     resample::{ClipsResampler, MicResampler, ResampleConfig},
     ring_buffers,
     settings::{
@@ -30,7 +30,6 @@ use soundpad_core::{
     streams,
     ui::{self, UIContext, UIDevice},
     volume::{self, Volume},
-    ActiveSound, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
 };
 
 #[derive(Debug)]
@@ -307,7 +306,7 @@ fn run_soundpad(
                 generation: generation_clone,
                 clips: clips_clone,
                 active_sound: active_sound_clone,
-                loaded_clip_producer: loaded_clips_prod,
+                loaded_clip_prod: loaded_clips_prod,
             };
 
             sound_loader.run();

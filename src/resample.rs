@@ -13,7 +13,7 @@ use std::{
 
 use crate::{
     GenerationAtomic, SamplesChunk,
-    ring_buffers::{RBConsumer, RBProducer},
+    ring_buffers::{RBCons, RBProd},
     utilities::fullness,
 };
 
@@ -40,8 +40,8 @@ pub enum Fill {
 pub struct MicResampler {
     pub config: ResampleConfig,
     pub flag: Arc<AtomicBool>,
-    pub raw_cons: RBConsumer<f32>,
-    pub resampled_prod: RBProducer<f32>,
+    pub raw_cons: RBCons<f32>,
+    pub resampled_prod: RBProd<f32>,
 }
 
 impl MicResampler {
@@ -98,8 +98,8 @@ pub struct ClipsResampler {
     pub config: ResampleConfig,
     pub flag: Arc<AtomicBool>,
     pub generation: Arc<GenerationAtomic>,
-    pub linked_clip_cons: RBConsumer<SamplesChunk>,
-    pub output_prod: RBProducer<f32>,
+    pub linked_clip_cons: RBCons<SamplesChunk>,
+    pub output_prod: RBProd<f32>,
 }
 
 impl ClipsResampler {

@@ -2,8 +2,8 @@ use ringbuf::traits::{Observer, Producer};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
@@ -11,8 +11,8 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    ring_buffers::RBProducer, storage::Clip, ActiveSound, Generation, GenerationAtomic,
-    SamplesChunk, CHUNK_SIZE,
+    ActiveSound, CHUNK_SIZE, Generation, GenerationAtomic, SamplesChunk, ring_buffers::RBProd,
+    storage::Clip,
 };
 
 #[derive(Debug)]
@@ -28,7 +28,7 @@ pub struct SoundLoader {
     pub generation: Arc<GenerationAtomic>,
     pub clips: Arc<RwLock<HashMap<Uuid, Clip>>>,
     pub active_sound: Arc<RwLock<Option<ActiveSound>>>,
-    pub loaded_clip_producer: RBProducer<SamplesChunk>,
+    pub loaded_clip_prod: RBProd<SamplesChunk>,
 }
 
 impl SoundLoader {
@@ -78,7 +78,7 @@ impl SoundLoader {
                     continue 'outer;
                 }
 
-                let max_samples = self.loaded_clip_producer.vacant_len() * CHUNK_SIZE;
+                let max_samples = self.loaded_clip_prod.vacant_len() * CHUNK_SIZE;
 
                 if max_samples == 0 {
                     thread::sleep(self.config.next_read_delay);
@@ -107,7 +107,7 @@ impl SoundLoader {
                         samples: arr,
                     };
 
-                    let _ = self.loaded_clip_producer.try_push(new_chunk);
+                    let _ = self.loaded_clip_prod.try_push(new_chunk);
                 }
 
                 thread::sleep(self.config.next_read_delay);
