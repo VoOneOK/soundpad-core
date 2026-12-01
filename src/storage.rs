@@ -25,6 +25,12 @@ pub struct StoragePaths {
 pub struct Sound {
     pub uuid: uuid::Uuid,
     pub name: String,
+    #[serde(default = "default_sound_volume")]
+    pub volume: u32,
+}
+
+fn default_sound_volume() -> u32 {
+    crate::volume::UNITY_PERCENT
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -34,11 +40,15 @@ pub struct SoundsConfig {
 
 #[derive(Debug)]
 pub enum Clip {
-    Preloaded(Vec<f32>),
+    Preloaded {
+        samples: Vec<f32>,
+        volume: u32,
+    },
     Partial {
         head: Vec<f32>,
         path: PathBuf,
         full_amount: usize,
+        volume: u32,
     },
     NotLoaded {
         error: String,
@@ -145,6 +155,8 @@ pub fn verify_and_load_sounds(
 
         preloaded_bytes += max_samples.min(reader.len() as usize) * std::mem::size_of::<f32>();
 
+        let volume = sound.volume.min(crate::volume::MAX_VOLUME);
+
         preloaded.insert(
             sound.uuid.clone(),
             if samples.len() >= max_samples {
@@ -152,9 +164,10 @@ pub fn verify_and_load_sounds(
                     head: samples,
                     path: sound_path,
                     full_amount: reader.len() as usize,
+                    volume,
                 }
             } else {
-                Clip::Preloaded(samples)
+                Clip::Preloaded { samples, volume }
             },
         );
 

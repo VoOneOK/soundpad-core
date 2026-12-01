@@ -2,8 +2,8 @@ use ringbuf::traits::{Observer, Producer};
 use std::{
     collections::HashMap,
     sync::{
-        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
     },
     thread,
     time::Duration,
@@ -11,8 +11,8 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    ActiveSound, CHUNK_SIZE, Generation, GenerationAtomic, SamplesChunk, ring_buffers::RBProducer,
-    storage::Clip,
+    ring_buffers::RBProducer, storage::Clip, ActiveSound, Generation, GenerationAtomic,
+    SamplesChunk, CHUNK_SIZE,
 };
 
 #[derive(Debug)]
@@ -56,6 +56,7 @@ impl SoundLoader {
                     head,
                     path,
                     full_amount: _,
+                    volume: _,
                 }) => (path, head.len()),
                 _ => {
                     drop(clips_guard);

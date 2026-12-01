@@ -15,7 +15,7 @@ use crate::{
     ring_buffers::{RBConsumer, RBProducer},
     storage::Clip,
     utilities::fullness,
-    ActiveSound, Generation, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
+    volume, ActiveSound, Generation, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
 };
 
 #[derive(Debug)]
@@ -112,7 +112,8 @@ impl SoundLinker {
             };
 
             let (pushed_samples, total_samples) = match clip {
-                Clip::Preloaded(samples) => {
+                Clip::Preloaded { samples, volume } => {
+                    let gain = volume::percent_gain(*volume);
                     let samples_left = samples.len() - start_position;
 
                     let chunks_to_push = calc_vacant(
@@ -128,10 +129,12 @@ impl SoundLinker {
                     let full_chunks_to_push = chunks_to_push.min(available_full_chunks);
 
                     for _ in 0..full_chunks_to_push {
-                        let arr: [f32; CHUNK_SIZE] = samples
+                        let mut arr: [f32; CHUNK_SIZE] = samples
                             [start_position..(start_position + CHUNK_SIZE)]
                             .try_into()
                             .unwrap(); // Should not fail because of earlier checks
+
+                        arr.iter_mut().for_each(|sample| *sample *= gain);
 
                         let new_chunk = SamplesChunk {
                             generation: current_gen,
@@ -150,6 +153,7 @@ impl SoundLinker {
 
                         let mut arr = [0.0f32; CHUNK_SIZE];
                         arr[..samples_left].copy_from_slice(&samples[start_position..]);
+                        arr.iter_mut().for_each(|sample| *sample *= gain);
 
                         let new_chunk = SamplesChunk {
                             generation: current_gen,
@@ -169,7 +173,9 @@ impl SoundLinker {
                     head,
                     path: _,
                     full_amount,
+                    volume,
                 } => {
+                    let gain = volume::percent_gain(*volume);
                     let full_amount = *full_amount;
                     let preloaded_amount = head.len();
 
@@ -188,10 +194,12 @@ impl SoundLinker {
                         let full_chunks_to_push = chunks_to_push.min(head_left / CHUNK_SIZE);
 
                         for _ in 0..full_chunks_to_push {
-                            let arr: [f32; CHUNK_SIZE] = head
+                            let mut arr: [f32; CHUNK_SIZE] = head
                                 [start_position..(start_position + CHUNK_SIZE)]
                                 .try_into()
                                 .unwrap(); // Should not fail because of earlier checks
+
+                            arr.iter_mut().for_each(|sample| *sample *= gain);
 
                             let new_chunk = SamplesChunk {
                                 generation: current_gen,
@@ -210,6 +218,7 @@ impl SoundLinker {
 
                             let mut arr = [0.0f32; CHUNK_SIZE];
                             arr[..head_left].copy_from_slice(&head[start_position..]);
+                            arr.iter_mut().for_each(|sample| *sample *= gain);
 
                             let new_chunk = SamplesChunk {
                                 generation: current_gen,
@@ -241,13 +250,15 @@ impl SoundLinker {
                         let mut forwarded_chunks = 0;
 
                         while forwarded_chunks < chunks_to_forward {
-                            let Some(chunk) = self.raw_clip_cons.try_pop() else {
+                            let Some(mut chunk) = self.raw_clip_cons.try_pop() else {
                                 break;
                             };
 
                             if chunk.generation != current_gen {
                                 continue;
                             }
+
+                            chunk.samples.iter_mut().for_each(|sample| *sample *= gain);
 
                             let _ = self.output_prod.try_push(chunk);
                             let _ = self.cable_prod.try_push(chunk);

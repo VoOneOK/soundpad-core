@@ -396,10 +396,18 @@ fn run_soundpad(
                 break false;
             }
             "upload" => {
-                if parts.len() < 3 {
-                    last_output = "Provide name and path to file".into();
+                if parts.len() < 4 {
+                    last_output =
+                        format!("Provide name, path and volume 0 - {}", volume::MAX_VOLUME).into();
                     continue;
                 }
+
+                let Ok(volume_percent) = parts[3].parse::<u32>() else {
+                    last_output =
+                        format!("Provide volume as a number 0 - {}", volume::MAX_VOLUME).into();
+                    continue;
+                };
+                let volume_percent = volume_percent.min(volume::MAX_VOLUME);
 
                 let sound_id = Uuid::new_v4();
 
@@ -417,6 +425,7 @@ fn run_soundpad(
                 context.sounds_config.sounds.push(storage::Sound {
                     uuid: sound_id,
                     name: String::from(parts[1]),
+                    volume: volume_percent,
                 });
 
                 if let Err(err) = storage::write_sounds_config(
