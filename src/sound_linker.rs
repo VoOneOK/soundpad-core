@@ -84,7 +84,7 @@ impl SoundLinker {
                 (output_high, cable_high)
             };
 
-            let (uuid, mut start_position) = {
+            let (uuid, mut start_pos) = {
                 let active_sound_readable = self.active_sound.read().unwrap();
 
                 let active_sound_readable = match active_sound_readable.as_ref() {
@@ -96,7 +96,7 @@ impl SoundLinker {
                     }
                 };
 
-                (active_sound_readable.uuid, active_sound_readable.position)
+                (active_sound_readable.uuid, active_sound_readable.pos)
             };
 
             let clips_readable = self.clips.read().unwrap();
@@ -115,7 +115,7 @@ impl SoundLinker {
             let (pushed_samples, total_samples) = match clip {
                 Clip::Preloaded { samples, volume } => {
                     let gain = volume::percent_gain(*volume);
-                    let samples_left = samples.len() - start_position;
+                    let samples_left = samples.len() - start_pos;
 
                     let chunks_to_push = calc_vacant(
                         samples_left.div_ceil(CHUNK_SIZE),
@@ -125,13 +125,13 @@ impl SoundLinker {
                         cable_high,
                     );
 
-                    let old_pos = start_position;
+                    let old_pos = start_pos;
                     let available_full_chunks = samples_left / CHUNK_SIZE;
                     let full_chunks_to_push = chunks_to_push.min(available_full_chunks);
 
                     for _ in 0..full_chunks_to_push {
                         let mut arr: [f32; CHUNK_SIZE] = samples
-                            [start_position..(start_position + CHUNK_SIZE)]
+                            [start_pos..(start_pos + CHUNK_SIZE)]
                             .try_into()
                             .unwrap(); // Should not fail because of earlier checks
 
@@ -146,14 +146,14 @@ impl SoundLinker {
                         let _ = self.output_prod.try_push(new_chunk);
                         let _ = self.cable_prod.try_push(new_chunk);
 
-                        start_position += CHUNK_SIZE;
+                        start_pos += CHUNK_SIZE;
                     }
 
                     if chunks_to_push > full_chunks_to_push {
-                        let samples_left = samples.len() - start_position;
+                        let samples_left = samples.len() - start_pos;
 
                         let mut arr = [0.0f32; CHUNK_SIZE];
-                        arr[..samples_left].copy_from_slice(&samples[start_position..]);
+                        arr[..samples_left].copy_from_slice(&samples[start_pos..]);
                         arr.iter_mut().for_each(|sample| *sample *= gain);
 
                         let new_chunk = SamplesChunk {
@@ -165,10 +165,10 @@ impl SoundLinker {
                         let _ = self.output_prod.try_push(new_chunk);
                         let _ = self.cable_prod.try_push(new_chunk);
 
-                        start_position += samples_left;
+                        start_pos += samples_left;
                     }
 
-                    (start_position - old_pos, samples.len())
+                    (start_pos - old_pos, samples.len())
                 }
                 Clip::Partial {
                     head,
@@ -180,7 +180,7 @@ impl SoundLinker {
                     let full_amount = *full_amount;
                     let preloaded_amount = head.len();
 
-                    let head_left = preloaded_amount.saturating_sub(start_position);
+                    let head_left = preloaded_amount.saturating_sub(start_pos);
 
                     if head_left > 0 {
                         let chunks_to_push = calc_vacant(
@@ -191,12 +191,12 @@ impl SoundLinker {
                             cable_high,
                         );
 
-                        let old_pos = start_position;
+                        let old_pos = start_pos;
                         let full_chunks_to_push = chunks_to_push.min(head_left / CHUNK_SIZE);
 
                         for _ in 0..full_chunks_to_push {
                             let mut arr: [f32; CHUNK_SIZE] = head
-                                [start_position..(start_position + CHUNK_SIZE)]
+                                [start_pos..(start_pos + CHUNK_SIZE)]
                                 .try_into()
                                 .unwrap(); // Should not fail because of earlier checks
 
@@ -211,14 +211,14 @@ impl SoundLinker {
                             let _ = self.output_prod.try_push(new_chunk);
                             let _ = self.cable_prod.try_push(new_chunk);
 
-                            start_position += CHUNK_SIZE;
+                            start_pos += CHUNK_SIZE;
                         }
 
                         if chunks_to_push > full_chunks_to_push {
-                            let head_left = preloaded_amount - start_position;
+                            let head_left = preloaded_amount - start_pos;
 
                             let mut arr = [0.0f32; CHUNK_SIZE];
-                            arr[..head_left].copy_from_slice(&head[start_position..]);
+                            arr[..head_left].copy_from_slice(&head[start_pos..]);
                             arr.iter_mut().for_each(|sample| *sample *= gain);
 
                             let new_chunk = SamplesChunk {
@@ -230,14 +230,14 @@ impl SoundLinker {
                             let _ = self.output_prod.try_push(new_chunk);
                             let _ = self.cable_prod.try_push(new_chunk);
 
-                            start_position += head_left;
+                            start_pos += head_left;
                         }
 
-                        (start_position - old_pos, full_amount)
+                        (start_pos - old_pos, full_amount)
                     } else {
                         drop(clips_readable);
 
-                        let loaded_left = full_amount - start_position;
+                        let loaded_left = full_amount - start_pos;
 
                         let chunks_to_forward = calc_vacant(
                             loaded_left.div_ceil(CHUNK_SIZE),
@@ -266,7 +266,7 @@ impl SoundLinker {
 
                             pushed_samples += chunk.len;
                             forwarded_chunks += 1;
-                            start_position += chunk.len;
+                            start_pos += chunk.len;
                         }
 
                         if pushed_samples == 0 {
@@ -288,7 +288,7 @@ impl SoundLinker {
                 continue;
             }
 
-            if total_samples == start_position {
+            if total_samples == start_pos {
                 // End-of-sound marker (zero-length chunk), it makes the consumers
                 // flush the resampling tails of the finished sound
                 let marker = SamplesChunk {
@@ -320,7 +320,7 @@ impl SoundLinker {
 
                 if let Some(active) = active_sound_writable.as_mut() {
                     if active.uuid == uuid {
-                        active.position += pushed_samples;
+                        active.pos += pushed_samples;
                     }
                 }
             }

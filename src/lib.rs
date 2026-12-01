@@ -27,5 +27,5 @@ pub struct SamplesChunk {
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveSound {
     pub uuid: uuid::Uuid,
-    pub position: usize,
+    pub pos: usize,
 }

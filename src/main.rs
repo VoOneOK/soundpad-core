@@ -462,7 +462,7 @@ fn run_soundpad(
 
                         *active_sound_writable = Some(ActiveSound {
                             uuid: sound_id,
-                            position: 0,
+                            pos: 0,
                         });
 
                         generation.fetch_add(1, Ordering::Relaxed);
