@@ -28,7 +28,7 @@ pub struct SoundLoader {
     pub generation: Arc<GenerationAtomic>,
     pub clips: Arc<RwLock<HashMap<Uuid, Clip>>>,
     pub active_sound: Arc<RwLock<Option<ActiveSound>>>,
-    pub loaded_clip_prod: RBProd<SamplesChunk>,
+    pub loaded_clips_prod: RBProd<SamplesChunk>,
 }
 
 impl SoundLoader {
@@ -78,7 +78,7 @@ impl SoundLoader {
                     continue 'outer;
                 }
 
-                let max_samples = self.loaded_clip_prod.vacant_len() * CHUNK_SIZE;
+                let max_samples = self.loaded_clips_prod.vacant_len() * CHUNK_SIZE;
 
                 if max_samples == 0 {
                     thread::sleep(self.config.next_read_delay);
@@ -107,7 +107,7 @@ impl SoundLoader {
                         samples: arr,
                     };
 
-                    let _ = self.loaded_clip_prod.try_push(new_chunk);
+                    let _ = self.loaded_clips_prod.try_push(new_chunk);
                 }
 
                 thread::sleep(self.config.next_read_delay);

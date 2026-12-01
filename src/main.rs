@@ -306,7 +306,7 @@ fn run_soundpad(
                 generation: generation_clone,
                 clips: clips_clone,
                 active_sound: active_sound_clone,
-                loaded_clip_prod: loaded_clips_prod,
+                loaded_clips_prod: loaded_clips_prod,
             };
 
             sound_loader.run();
