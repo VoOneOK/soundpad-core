@@ -47,6 +47,10 @@ pub fn run_ui(context: &UIContext, last_output: &str) -> Result<String, String> 
         "  micvol x - microphone volume (0 - {})         |   ",
         volume::MAX_PERCENT
     );
+    println!(
+        "  soundsvol x - sounds volume (0 - {})          |   ",
+        volume::MAX_PERCENT
+    );
 
     println!("{}", last_output);
     print!("> ");

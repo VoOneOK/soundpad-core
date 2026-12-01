@@ -38,11 +38,12 @@ pub fn cable_stream(
     mic_consumer: RBConsumer<f32>,
     clips_consumer: RBConsumer<f32>,
     mic_volume: Arc<Volume>,
+    sounds_volume: Arc<Volume>,
 ) -> Stream {
     device
         .build_output_stream(
             config,
-            cable_data_callback(channels, mic_consumer, clips_consumer, mic_volume),
+            cable_data_callback(channels, mic_consumer, clips_consumer, mic_volume, sounds_volume),
             move |err| print!("Cable stream error {}", err),
             None,
         )
@@ -54,9 +55,11 @@ fn cable_data_callback(
     mut mic_consumer: RBConsumer<f32>,
     mut clips_consumer: RBConsumer<f32>,
     mic_volume: Arc<Volume>,
+    sounds_volume: Arc<Volume>,
 ) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) -> () {
     move |data, _| {
         let mic_gain = mic_volume.gain();
+        let sounds_gain = sounds_volume.gain();
         let mut data_iter = data.chunks_exact_mut(2);
 
         for samples in &mut data_iter {
@@ -65,8 +68,14 @@ fn cable_data_callback(
             let clips_samples =
                 pop_and_convert_samples(channels.clips, channels.cable, &mut clips_consumer);
 
-            samples[0] = mix_samples(mic_samples[0] * mic_gain, clips_samples[0]);
-            samples[1] = mix_samples(mic_samples[1] * mic_gain, clips_samples[1]);
+            samples[0] = mix_samples(
+                mic_samples[0] * mic_gain,
+                clips_samples[0] * sounds_gain,
+            );
+            samples[1] = mix_samples(
+                mic_samples[1] * mic_gain,
+                clips_samples[1] * sounds_gain,
+            );
         }
 
         let remainder = data_iter.into_remainder();
@@ -85,11 +94,12 @@ pub fn output_stream(
     config: StreamConfig,
     channels: OutputChannels,
     clips_consumer: RBConsumer<f32>,
+    sounds_volume: Arc<Volume>,
 ) -> Stream {
     device
         .build_output_stream(
             config,
-            output_data_callback(channels, clips_consumer),
+            output_data_callback(channels, clips_consumer, sounds_volume),
             move |err| print!("Output stream error {}", err),
             None,
         )
@@ -99,16 +109,18 @@ pub fn output_stream(
 fn output_data_callback(
     channels: OutputChannels,
     mut clips_consumer: RBConsumer<f32>,
+    sounds_volume: Arc<Volume>,
 ) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) -> () {
     move |data, _| {
+        let sounds_gain = sounds_volume.gain();
         let mut data_iter = data.chunks_exact_mut(2);
 
         for samples in &mut data_iter {
             let clips_samples =
                 pop_and_convert_samples(channels.clips, channels.output, &mut clips_consumer);
 
-            samples[0] = clips_samples[0];
-            samples[1] = clips_samples[1];
+            samples[0] = clips_samples[0] * sounds_gain;
+            samples[1] = clips_samples[1] * sounds_gain;
         }
 
         let remainder = data_iter.into_remainder();

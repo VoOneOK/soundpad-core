@@ -184,6 +184,7 @@ fn run_soundpad(
 
     let input_stream = streams::input_stream(&input_device, input_config, raw_input_prod);
     let mic_volume = Arc::new(Volume::new(volume::UNITY_PERCENT));
+    let sounds_volume = Arc::new(Volume::new(volume::UNITY_PERCENT));
 
     let cable_stream = streams::cable_stream(
         &cable_device,
@@ -196,6 +197,7 @@ fn run_soundpad(
         resampled_input_cons,
         resampled_clips_cable_cons,
         mic_volume.clone(),
+        sounds_volume.clone(),
     );
     let output_stream = streams::output_stream(
         &output_device,
@@ -205,6 +207,7 @@ fn run_soundpad(
             output: cable_config.channels as u32,
         },
         resampled_clips_output_cons,
+        sounds_volume.clone(),
     );
 
     input_stream.play().expect("Input stream failed to start");
@@ -485,6 +488,25 @@ fn run_soundpad(
                     _ => {
                         last_output =
                             format!("Provide mic volume 0 - {}", volume::MAX_PERCENT).into()
+                    }
+                }
+            }
+            "soundsvol" => {
+                if parts.len() < 2 {
+                    last_output =
+                        format!("Provide sounds volume 0 - {}", volume::MAX_PERCENT).into();
+                    continue;
+                }
+
+                match parts[1].parse::<u32>() {
+                    Ok(percent) if percent <= volume::MAX_PERCENT => {
+                        sounds_volume.set(percent);
+                        last_output =
+                            format!("Sounds volume: {percent}, gain: {}", sounds_volume.gain());
+                    }
+                    _ => {
+                        last_output =
+                            format!("Provide sounds volume 0 - {}", volume::MAX_PERCENT).into()
                     }
                 }
             }
