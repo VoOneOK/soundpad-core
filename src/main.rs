@@ -1,14 +1,14 @@
 use core::f32;
 use cpal::{
-    Host,
     traits::{DeviceTrait, StreamTrait},
+    Host,
 };
 use std::{
     collections::HashMap,
     fmt::Write,
     sync::{
-        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
     },
     thread,
     time::Duration,
@@ -16,7 +16,7 @@ use std::{
 use uuid::Uuid;
 
 use soundpad_core::{
-    ActiveSound, CHUNK_SIZE, GenerationAtomic, SamplesChunk, devices,
+    devices,
     resample::{ClipsResampler, MicResampler, ResampleConfig},
     ring_buffers,
     settings::{
@@ -30,6 +30,7 @@ use soundpad_core::{
     streams,
     ui::{self, UIContext, UIDevice},
     volume::{self, Volume},
+    ActiveSound, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
 };
 
 #[derive(Debug)]
@@ -60,7 +61,8 @@ fn main() {
         }
     };
 
-    let mut sounds_config = match storage::read_sounds_config(&storage_paths.config.sounds) {
+    let mut sounds_config = match storage::read_config::<SoundsConfig>(&storage_paths.config.sounds)
+    {
         Ok(val) => val,
         Err(error) => {
             println!("{}", error);
@@ -412,7 +414,7 @@ fn run_soundpad(
                     volume: volume_percent,
                 });
 
-                if let Err(err) = storage::write_sounds_config(
+                if let Err(err) = storage::write_config(
                     &context.storage_paths.config.sounds,
                     &context.sounds_config,
                 ) {

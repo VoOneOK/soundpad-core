@@ -1,3 +1,4 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -33,7 +34,7 @@ fn default_sound_volume() -> u32 {
     crate::volume::UNITY_PERCENT
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SoundsConfig {
     pub sounds: Vec<Sound>,
 }
@@ -81,41 +82,26 @@ pub fn storage_paths(qualifier: &str, author: &str, app: &str) -> Result<Storage
     })
 }
 
-pub fn read_sounds_config(sounds_config: &PathBuf) -> Result<SoundsConfig, String> {
-    let file_exist = sounds_config.try_exists().unwrap_or(false);
-
-    if !file_exist {
-        match fs::write(sounds_config, r#"{ "sounds": [] }"#) {
-            Ok(_) => {
-                let empty_sounds_config = SoundsConfig { sounds: Vec::new() };
-                return Ok(empty_sounds_config);
-            }
-            _ => {
-                return Err("Failed to write to sounds config".into());
-            }
-        }
+pub fn read_config<C: DeserializeOwned + Serialize + Default>(
+    config_path: &Path,
+) -> Result<C, String> {
+    if let Ok(config_json) = fs::read_to_string(config_path) {
+        return serde_json::from_str(&config_json).map_err(|err| err.to_string());
     }
 
-    let sounds_json =
-        fs::read_to_string(sounds_config).map_err(|_| "Failed to read sounds config")?;
+    let config = C::default();
+    write_config(config_path, &config)?;
 
-    let sounds_data: SoundsConfig =
-        serde_json::from_str(&sounds_json).map_err(|e| e.to_string())?;
-
-    Ok(sounds_data)
+    Ok(config)
 }
 
-pub fn write_sounds_config(path: &Path, new_config: &SoundsConfig) -> Result<(), String> {
+pub fn write_config<C: Serialize>(path: &Path, new_config: &C) -> Result<(), String> {
     let new_json = serde_json::to_string_pretty(new_config)
-        .map_err(|err| format!("Failed to generate sounds config: {err}"))?;
+        .map_err(|err| format!("Failed to generate config: {err}"))?;
 
     let temp_path = path.with_added_extension("tmp");
-
-    fs::write(&temp_path, new_json)
-        .map_err(|err| format!("Failed to write tmp sounds config: {err}"))?;
-
-    fs::rename(temp_path, path)
-        .map_err(|err| format!("Failed to apply sounds config write: {err}"))?;
+    fs::write(&temp_path, new_json).map_err(|err| format!("Failed to write tmp config: {err}"))?;
+    fs::rename(temp_path, path).map_err(|err| format!("Failed to apply config write: {err}"))?;
 
     Ok(())
 }
