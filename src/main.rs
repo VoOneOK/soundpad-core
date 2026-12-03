@@ -1,14 +1,14 @@
 use core::f32;
 use cpal::{
-    traits::{DeviceTrait, StreamTrait},
     Host,
+    traits::{DeviceTrait, StreamTrait},
 };
 use std::{
     collections::HashMap,
     fmt::Write,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
@@ -16,13 +16,10 @@ use std::{
 use uuid::Uuid;
 
 use soundpad_core::{
-    devices,
+    ActiveSound, CHUNK_SIZE, GenerationAtomic, SamplesChunk, devices,
     resample::{ClipsResampler, MicResampler, ResampleConfig},
     ring_buffers,
-    settings::{
-        BuffersSettings, ClipsResamplerSettings, MicResamplerSettings, SoundLinkerSettings,
-        SoundLoaderSettings, StorageSettings,
-    },
+    settings::SoundpadSettings,
     sound_linker::{SoundLinker, SoundLinkerConfig},
     sound_load::{SoundLoader, SoundLoadingConfig},
     sounds,
@@ -30,17 +27,11 @@ use soundpad_core::{
     streams,
     ui::{self, UIContext, UIDevice},
     volume::{self, Volume},
-    ActiveSound, GenerationAtomic, SamplesChunk, CHUNK_SIZE,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SoundpadContext {
-    buffers: BuffersSettings,
-    mic_resampler: MicResamplerSettings,
-    clips_resampler: ClipsResamplerSettings,
-    sound_loader: SoundLoaderSettings,
-    sound_linker: SoundLinkerSettings,
-    storage_settings: StorageSettings,
+    settings: SoundpadSettings,
     storage_paths: storage::StoragePaths,
     sounds_config: SoundsConfig,
 }
@@ -50,10 +41,15 @@ fn main() {
     const AUTHOR: &str = "vooneok";
     const APP: &str = "open-soundpad-core";
 
-    // later will be read out of saved config anyway
-    let max_preload_size_mb: u32 = 2;
-
     let storage_paths = match storage::storage_paths(QUALIFIER, AUTHOR, APP) {
+        Ok(val) => val,
+        Err(error) => {
+            println!("{}", error);
+            return;
+        }
+    };
+
+    let settings = match storage::read_config::<SoundpadSettings>(&storage_paths.config.soundpad) {
         Ok(val) => val,
         Err(error) => {
             println!("{}", error);
@@ -72,10 +68,13 @@ fn main() {
 
     println!("Preloading sounds...");
 
+    let max_preloaded_samples =
+        settings.storage_settings.max_preload_size_mb * 1024 * 1024 / size_of::<f32>();
+
     let (clips, preloaded_bytes) = storage::verify_and_load_sounds(
         &mut sounds_config.sounds,
         &storage_paths.data.sounds_dir,
-        (max_preload_size_mb * 1024 * 1024 / 4) as usize,
+        max_preloaded_samples,
     );
 
     println!(
@@ -89,38 +88,7 @@ fn main() {
     let host = cpal::default_host();
 
     let mut soundpad_ctx = SoundpadContext {
-        buffers: BuffersSettings {
-            input_sec: 0.2,
-            output_sec: 0.2,
-            clips_sec: 2.0,
-        },
-        mic_resampler: MicResamplerSettings {
-            chunk_size: 2024,
-            start_delay_ms: 100,
-            input_poll_ms: 1,
-        },
-        clips_resampler: ClipsResamplerSettings {
-            chunk_size: 2024,
-            unknown_buffer_fullness: 0.0,
-            start_delay_ms: 100,
-            clip_poll_ms: 200,
-        },
-        sound_loader: SoundLoaderSettings {
-            clip_poll_ms: 200,
-            read_poll_ms: 150,
-        },
-        sound_linker: SoundLinkerSettings {
-            low_fullness: 0.15,
-            high_fullness: 0.9,
-            max_stall_time_ms: 1000,
-            critical_full_buffer_delay_ms: 10,
-            full_buffer_delay_ms: 50,
-            empty_buffer_delay_ms: 50,
-        },
-        storage_settings: StorageSettings {
-            sounds_channels: 2,
-            sounds_rate: 48000,
-        },
+        settings,
         storage_paths,
         sounds_config,
     };
@@ -145,21 +113,21 @@ fn run_soundpad(
 
     // cpal input -> mic resampling
     let (raw_input_prod, raw_input_cons) = ring_buffers::create_ring_buffer::<f32>(
-        (input_config.sample_rate as f64 * input_config.channels as f64 / context.buffers.input_sec)
-            as usize,
+        (input_config.sample_rate as f64 * input_config.channels as f64
+            / context.settings.buffers.input_sec) as usize,
     );
 
     // mic resampling -> cpal cable
     let (resampled_input_prod, resampled_input_cons) = ring_buffers::create_ring_buffer::<f32>(
         (cable_config.sample_rate as f64 * cable_config.channels as f64
-            / context.buffers.output_sec) as usize,
+            / context.settings.buffers.output_sec) as usize,
     );
 
     let highest_samples_per_sec = (cable_config.sample_rate * cable_config.channels as u32)
         .max(output_config.sample_rate * output_config.channels as u32);
 
     let clips_samples_buffer_len =
-        (highest_samples_per_sec as f64 * context.buffers.clips_sec) as usize;
+        (highest_samples_per_sec as f64 * context.settings.buffers.clips_sec) as usize;
 
     let clips_chunks_buffer_len = clips_samples_buffer_len.div_ceil(CHUNK_SIZE);
 
@@ -192,7 +160,7 @@ fn run_soundpad(
         cable_config,
         streams::CableChannels {
             input: input_config.channels as u32,
-            clips: context.storage_settings.sounds_channels,
+            clips: context.settings.storage_settings.sounds_channels,
             cable: cable_config.channels as u32,
         },
         resampled_input_cons,
@@ -204,7 +172,7 @@ fn run_soundpad(
         &output_device,
         output_config,
         streams::OutputChannels {
-            clips: context.storage_settings.sounds_channels,
+            clips: context.settings.storage_settings.sounds_channels,
             output: cable_config.channels as u32,
         },
         resampled_clips_output_cons,
@@ -222,11 +190,11 @@ fn run_soundpad(
         let mic_resampler = MicResampler {
             config: ResampleConfig {
                 input_channels: input_config.channels as usize,
-                chunk_size: context.mic_resampler.chunk_size,
+                chunk_size: context.settings.mic_resampler.chunk_size,
                 ratio: cable_config.sample_rate as f64 / input_config.sample_rate as f64,
-                start_delay: Duration::from_millis(context.mic_resampler.start_delay_ms),
+                start_delay: Duration::from_millis(context.settings.mic_resampler.start_delay_ms),
                 empty_buffer_retry_delay: Duration::from_millis(
-                    context.mic_resampler.input_poll_ms,
+                    context.settings.mic_resampler.input_poll_ms,
                 ),
             },
             flag: global_flag.clone(),
@@ -243,12 +211,12 @@ fn run_soundpad(
         let clips_resampler = ClipsResampler {
             config: ResampleConfig {
                 input_channels: 2, // !TODO
-                chunk_size: context.clips_resampler.chunk_size,
+                chunk_size: context.settings.clips_resampler.chunk_size,
                 ratio: cable_config.sample_rate as f64
-                    / context.storage_settings.sounds_rate as f64,
-                start_delay: Duration::from_millis(context.clips_resampler.start_delay_ms),
+                    / context.settings.storage_settings.sounds_rate as f64,
+                start_delay: Duration::from_millis(context.settings.clips_resampler.start_delay_ms),
                 empty_buffer_retry_delay: Duration::from_millis(
-                    context.clips_resampler.clip_poll_ms,
+                    context.settings.clips_resampler.clip_poll_ms,
                 ),
             },
             flag: global_flag.clone(),
@@ -266,12 +234,12 @@ fn run_soundpad(
         let clips_resampler = ClipsResampler {
             config: ResampleConfig {
                 input_channels: 2, // !TODO
-                chunk_size: context.clips_resampler.chunk_size,
+                chunk_size: context.settings.clips_resampler.chunk_size,
                 ratio: cable_config.sample_rate as f64
-                    / context.storage_settings.sounds_rate as f64,
-                start_delay: Duration::from_millis(context.clips_resampler.start_delay_ms),
+                    / context.settings.storage_settings.sounds_rate as f64,
+                start_delay: Duration::from_millis(context.settings.clips_resampler.start_delay_ms),
                 empty_buffer_retry_delay: Duration::from_millis(
-                    context.clips_resampler.clip_poll_ms,
+                    context.settings.clips_resampler.clip_poll_ms,
                 ),
             },
             flag: global_flag.clone(),
@@ -288,9 +256,11 @@ fn run_soundpad(
     let sound_loader_thread = {
         let sound_loader = SoundLoader {
             config: SoundLoadingConfig {
-                sounds_saved_channels: context.storage_settings.sounds_channels,
-                empty_buffer_retry_delay: Duration::from_millis(context.sound_loader.clip_poll_ms),
-                next_read_delay: Duration::from_millis(context.sound_loader.read_poll_ms),
+                sounds_saved_channels: context.settings.storage_settings.sounds_channels,
+                empty_buffer_retry_delay: Duration::from_millis(
+                    context.settings.sound_loader.clip_poll_ms,
+                ),
+                next_read_delay: Duration::from_millis(context.settings.sound_loader.read_poll_ms),
             },
             flag: global_flag.clone(),
             generation: Arc::clone(&generation),
@@ -307,15 +277,19 @@ fn run_soundpad(
     let sound_linker_thread = {
         let sound_linker = SoundLinker {
             config: SoundLinkerConfig {
-                low_fullness: context.sound_linker.low_fullness,
-                high_fullness: context.sound_linker.high_fullness,
-                max_stall_time: Duration::from_millis(context.sound_linker.max_stall_time_ms),
-                critical_full_buffer_delay: Duration::from_millis(
-                    context.sound_linker.critical_full_buffer_delay_ms,
+                low_fullness: context.settings.sound_linker.low_fullness,
+                high_fullness: context.settings.sound_linker.high_fullness,
+                max_stall_time: Duration::from_millis(
+                    context.settings.sound_linker.max_stall_time_ms,
                 ),
-                full_buffer_delay: Duration::from_millis(context.sound_linker.full_buffer_delay_ms),
+                critical_full_buffer_delay: Duration::from_millis(
+                    context.settings.sound_linker.critical_full_buffer_delay_ms,
+                ),
+                full_buffer_delay: Duration::from_millis(
+                    context.settings.sound_linker.full_buffer_delay_ms,
+                ),
                 empty_buffer_delay: Duration::from_millis(
-                    context.sound_linker.empty_buffer_delay_ms,
+                    context.settings.sound_linker.empty_buffer_delay_ms,
                 ),
             },
             flag: global_flag.clone(),
@@ -401,8 +375,8 @@ fn run_soundpad(
                     &sound_id.to_string(),
                     parts[2],
                     &context.storage_paths.data.sounds_dir,
-                    context.storage_settings.sounds_rate,
-                    context.storage_settings.sounds_channels,
+                    context.settings.storage_settings.sounds_rate,
+                    context.settings.storage_settings.sounds_channels,
                 ) {
                     last_output = err;
                     continue;

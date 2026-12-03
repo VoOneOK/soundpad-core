@@ -4,19 +4,20 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ConfigPaths {
     pub root_dir: PathBuf,
+    pub soundpad: PathBuf,
     pub sounds: PathBuf,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct DataPaths {
     pub root_dir: PathBuf,
     pub sounds_dir: PathBuf,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct StoragePaths {
     pub config: ConfigPaths,
     pub data: DataPaths,
@@ -36,6 +37,7 @@ fn default_sound_volume() -> u32 {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SoundsConfig {
+    #[serde(default)]
     pub sounds: Vec<Sound>,
 }
 
@@ -62,24 +64,29 @@ pub fn storage_paths(qualifier: &str, author: &str, app: &str) -> Result<Storage
         .ok_or_else(|| "Failed to get project directory".to_string())?;
 
     let config_dir = app_path.config_dir().to_path_buf();
-    let sounds_config = config_dir.join("sounds.json");
-
     let data_dir = app_path.data_local_dir().to_path_buf();
-    let sounds_data_dir = data_dir.join("sounds");
 
-    fs::create_dir_all(&config_dir).map_err(|_| "Couldn't create config directory")?;
-    fs::create_dir_all(&sounds_data_dir).map_err(|_| "Couldn't create data directory")?;
+    fs::create_dir_all(&config_dir)
+        .map_err(|_| format!("Couldn't create directory {:?}", config_dir))?;
 
     Ok(StoragePaths {
         config: ConfigPaths {
+            soundpad: config_dir.join("soundpad.json"),
+            sounds: config_dir.join("sounds.json"),
             root_dir: config_dir,
-            sounds: sounds_config,
         },
         data: DataPaths {
+            sounds_dir: create_dir(&data_dir, "sounds")?,
             root_dir: data_dir,
-            sounds_dir: sounds_data_dir,
         },
     })
+}
+
+fn create_dir(root_dir: impl AsRef<Path>, dir_name: &str) -> Result<PathBuf, String> {
+    let dir_path = root_dir.as_ref().join(dir_name);
+    fs::create_dir_all(&dir_path)
+        .map_err(|_| format!("Couldn't create directory {:?}", dir_path))?;
+    Ok(dir_path)
 }
 
 pub fn read_config<C: DeserializeOwned + Serialize + Default>(
