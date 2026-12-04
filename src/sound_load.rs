@@ -49,19 +49,16 @@ impl SoundLoader {
                 }
             };
 
-            let clips_guard = self.clips.read().unwrap();
+            let (clip_path, skip_samples) = {
+                let clips_guard = self.clips.read().unwrap();
 
-            let (clip_path, skip_samples) = match clips_guard.get(&sound_id) {
-                Some(Clip::Partial {
-                    head,
-                    path,
-                    full_amount: _,
-                    volume: _,
-                }) => (path, head.len()),
-                _ => {
-                    drop(clips_guard);
-                    thread::sleep(self.config.empty_buffer_retry_delay);
-                    continue;
+                match clips_guard.get(&sound_id) {
+                    Some(Clip::Partial { head, path, .. }) => (path.clone(), head.len()),
+                    _ => {
+                        drop(clips_guard);
+                        thread::sleep(self.config.empty_buffer_retry_delay);
+                        continue;
+                    }
                 }
             };
 
