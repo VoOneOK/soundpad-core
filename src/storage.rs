@@ -1,8 +1,11 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::Write as _;
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Default)]
 pub struct ConfigPaths {
@@ -100,6 +103,91 @@ pub fn read_config<C: DeserializeOwned + Serialize + Default>(
     write_config(config_path, &config)?;
 
     Ok(config)
+}
+
+fn backup_path(config_path: &Path) -> PathBuf {
+    config_path.with_added_extension("backup")
+}
+
+pub fn backup_config(config_path: &Path) -> Result<(), String> {
+    fs::copy(config_path, backup_path(config_path))
+        .map_err(|err| format!("Failed to backup config {:?}: {err}", config_path))?;
+
+    Ok(())
+}
+
+pub fn restore_config(config_path: &Path) -> Result<(), String> {
+    fs::copy(backup_path(config_path), config_path).map_err(|err| {
+        format!(
+            "Failed to restore config {} from backup: {err}",
+            config_path.display()
+        )
+    })?;
+
+    Ok(())
+}
+
+pub fn backup_exists(config_path: &Path) -> bool {
+    backup_path(config_path).try_exists().unwrap_or(false)
+}
+
+pub fn read_config_with_backup<C: DeserializeOwned + Serialize + Default>(
+    config_path: &Path,
+) -> Result<C, String> {
+    'outer: loop {
+        match read_config::<C>(config_path) {
+            Ok(config) => {
+                backup_config(config_path)?;
+                return Ok(config);
+            }
+            Err(read_error) => {
+                println!(
+                    "Failed to read config in {:?}\nError: {}",
+                    config_path, read_error
+                );
+            }
+        }
+
+        println!("Options: ");
+        println!("1. restore last stable backup");
+        println!("2. reset config to default values");
+        println!("3. quit");
+
+        let mut answer = String::new();
+        loop {
+            print!("> ");
+            let _ = io::stdout().flush();
+
+            answer.clear();
+
+            io::stdin()
+                .read_line(&mut answer)
+                .map_err(|err| format!("Failed to read answer: {err}"))?;
+
+            match answer.trim() {
+                "1" => {
+                    if backup_exists(config_path) {
+                        restore_config(config_path)?;
+                        println!("Config restored from backup, retrying...");
+                    } else {
+                        println!("No backup found");
+                    }
+                    continue 'outer;
+                }
+                "2" => {
+                    write_config(config_path, &C::default())?;
+                    println!("Config reset to default values, retrying...");
+                    continue 'outer;
+                }
+                "3" | "q" => {
+                    return Err(format!("Quitting: broken config in {:?}", config_path));
+                }
+                _ => {
+                    println!("Choose a valid option");
+                }
+            }
+        }
+    }
 }
 
 pub fn write_config<C: Serialize>(path: &Path, new_config: &C) -> Result<(), String> {

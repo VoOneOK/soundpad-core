@@ -49,7 +49,9 @@ fn main() {
         }
     };
 
-    let settings = match storage::read_config::<SoundpadSettings>(&storage_paths.config.soundpad) {
+    let settings = match storage::read_config_with_backup::<SoundpadSettings>(
+        &storage_paths.config.soundpad,
+    ) {
         Ok(val) => val,
         Err(error) => {
             println!("{}", error);
@@ -57,14 +59,14 @@ fn main() {
         }
     };
 
-    let mut sounds_config = match storage::read_config::<SoundsConfig>(&storage_paths.config.sounds)
-    {
-        Ok(val) => val,
-        Err(error) => {
-            println!("{}", error);
-            return;
-        }
-    };
+    let mut sounds_config =
+        match storage::read_config_with_backup::<SoundsConfig>(&storage_paths.config.sounds) {
+            Ok(val) => val,
+            Err(error) => {
+                println!("{}", error);
+                return;
+            }
+        };
 
     println!("Preloading sounds...");
 
