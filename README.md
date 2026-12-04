@@ -51,20 +51,16 @@ Covered: exact sample transmission of the loader, the linker, and the loader + l
 
 ## WIP!!!
 
-This soundpad already has basic soundpad functionality: microphone switch, sound playing. Integration tests cover the streaming pipeline, fresh known issues live in [TODO.md](./TODO.md). Still a lot of necessary features missing. Check the Roadmap for the list of planned features
+This soundpad already has basic soundpad functionality: microphone switch, sound playing, sound editing and deletion, mic/sounds/per-sound volume controls, settings read from the config, and a resampling bypass for matching rates. Integration tests cover the streaming pipeline, fresh known issues live in [TODO.md](./TODO.md). Still a lot of necessary features missing. Check the Roadmap for the list of planned features
 
 ## Roadmap
 
 ### Step 1 - finish cli prototype
 
-- crud operations on sounds
-- global volume control, as well as per sound volume ones
 - add check for ffmpeg installed on startup and improve the check for vb audio
 - ability to make changes to settings from ui and hot reload where possible
 - sound uploading in a separate thread
-- skip resampling when input and output configs match (rates, channels, types)
 - make few silent fails more noticeable (ones those maybe should not be silent)
-- add config backups (if read of config failed, attempt to use last stable version)
 - support non-f32 configs for input and output (not sure if needed)
 
 ### Step 2 - move from an app to an engine
