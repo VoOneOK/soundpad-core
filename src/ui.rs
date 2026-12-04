@@ -43,6 +43,8 @@ pub fn run_ui(context: &UIContext, last_output: &str) -> Result<String, String> 
         context.ic_ratio
     );
     println!("  list - list sounds                             |   ");
+    println!("  edit x name volume - edit sound                |   ");
+    println!("  delete x - delete sound                        |   ");
     println!(
         "  micvol x - microphone volume (0 - {})         |   ",
         volume::MAX_PERCENT

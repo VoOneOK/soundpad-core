@@ -481,6 +481,114 @@ fn run_soundpad(
                     }
                 }
             }
+            "edit" => {
+                if parts.len() < 4 {
+                    last_output = format!(
+                        "Provide sound's uuid, new name and volume 0 - {}",
+                        volume::MAX_PERCENT
+                    );
+                    continue;
+                }
+
+                let Ok(sound_uuid) = Uuid::parse_str(parts[1]) else {
+                    last_output = "Provide sound's uuid".into();
+                    continue;
+                };
+
+                let Ok(volume) = parts[3].parse::<u32>() else {
+                    last_output = format!("Provide volume as a number 0 - {}", volume::MAX_PERCENT);
+                    continue;
+                };
+                let volume = volume.min(volume::MAX_VOLUME);
+
+                let Some(sound) = context
+                    .sounds_config
+                    .sounds
+                    .iter_mut()
+                    .find(|sound| sound.uuid == sound_uuid)
+                else {
+                    last_output = format!("No sound with uuid {sound_uuid}").into();
+                    continue;
+                };
+
+                let new_name = String::from(parts[2]);
+                sound.name = new_name.clone();
+                sound.volume = volume;
+
+                if let Some(clip) = clips.write().unwrap().get_mut(&sound_uuid) {
+                    match clip {
+                        Clip::Preloaded {
+                            volume: clip_volume,
+                            ..
+                        }
+                        | Clip::Partial {
+                            volume: clip_volume,
+                            ..
+                        } => {
+                            *clip_volume = volume;
+                        }
+                        Clip::NotLoaded { .. } => {}
+                    }
+                }
+
+                if let Err(err) = storage::write_config(
+                    &context.storage_paths.config.sounds,
+                    &context.sounds_config,
+                ) {
+                    last_output = err;
+                    continue;
+                }
+
+                last_output = format!("Edited {} ({}): volume {volume}", new_name, sound_uuid);
+            }
+            "delete" => {
+                if parts.len() < 2 {
+                    last_output = "Provide sound's uuid".into();
+                    continue;
+                }
+
+                let Ok(sound_uuid) = Uuid::parse_str(parts[1]) else {
+                    last_output = "Provide sound's uuid".into();
+                    continue;
+                };
+
+                if let Some(active) = active_sound.read().unwrap().as_ref() {
+                    if active.uuid == sound_uuid {
+                        last_output = "Stop the sound before deleting it".into();
+                        continue;
+                    }
+                }
+
+                let Some(sound_index) = context
+                    .sounds_config
+                    .sounds
+                    .iter()
+                    .position(|sound| sound.uuid == sound_uuid)
+                else {
+                    last_output = format!("No sound with uuid {sound_uuid}").into();
+                    continue;
+                };
+
+                if let Err(err) =
+                    sounds::delete_sound_file(&context.storage_paths.data.sounds_dir, &sound_uuid)
+                {
+                    last_output = err;
+                    continue;
+                }
+
+                context.sounds_config.sounds.remove(sound_index);
+                clips.write().unwrap().remove(&sound_uuid);
+
+                if let Err(err) = storage::write_config(
+                    &context.storage_paths.config.sounds,
+                    &context.sounds_config,
+                ) {
+                    last_output = err;
+                    continue;
+                }
+
+                last_output = format!("Deleted sound {sound_uuid}");
+            }
             _ => {
                 last_output = format!("No command \"{}\"", parts[0]);
             }
