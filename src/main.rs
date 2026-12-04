@@ -17,11 +17,11 @@ use uuid::Uuid;
 
 use soundpad_core::{
     ActiveSound, CHUNK_SIZE, GenerationAtomic, SamplesChunk, devices,
-    resample::{ClipsResampler, MicResampler, ResampleConfig},
+    resampler::{ClipsResampler, MicResampler, ResampleConfig},
     ring_buffers,
     settings::SoundpadSettings,
     sound_linker::{SoundLinker, SoundLinkerConfig},
-    sound_load::{SoundLoader, SoundLoadingConfig},
+    sound_loader::{SoundLoader, SoundLoadingConfig},
     sounds,
     storage::{self, Clip, SoundsConfig},
     streams,

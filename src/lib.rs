@@ -1,11 +1,11 @@
 use std::sync::atomic::AtomicU16;
 
 pub mod devices;
-pub mod resample;
+pub mod resampler;
 pub mod ring_buffers;
 pub mod settings;
 pub mod sound_linker;
-pub mod sound_load;
+pub mod sound_loader;
 pub mod sounds;
 pub mod storage;
 pub mod streams;
